@@ -1,6 +1,7 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, AlertTriangle, Inbox } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ESTADO_META } from '@/lib/ui-meta';
@@ -246,36 +247,58 @@ export function ModalShell({
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
-  if (!open) return null;
-  return (
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, onClose]);
+
+  if (!open || !mounted) return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-reveal"
+      className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="sx-glass rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
-        <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between">
+      <div className="sx-glass rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-reveal">
+        <div className="px-6 py-4 border-b border-white/[0.1] flex items-center justify-between">
           <h3 className="font-display text-xl uppercase font-semibold text-white">{title}</h3>
           <button
             type="button"
             onClick={onClose}
-            className="text-neutral-500 hover:text-white transition"
+            className="text-neutral-400 hover:text-white transition"
             aria-label="Cerrar"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-6 text-xs text-neutral-300 space-y-3 max-h-[75vh] overflow-y-auto">
+        <div className="p-6 text-xs text-neutral-300 space-y-3 max-h-[72vh] overflow-y-auto">
           {children}
         </div>
         {footer && (
-          <div className="px-6 py-4 bg-white/[0.02] border-t border-white/[0.06] flex justify-end gap-2">
+          <div className="px-6 py-4 bg-white/[0.02] border-t border-white/[0.08] flex justify-end gap-2">
             {footer}
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

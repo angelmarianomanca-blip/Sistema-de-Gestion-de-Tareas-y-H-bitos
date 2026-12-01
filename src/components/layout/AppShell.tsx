@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SessionUser } from '@/lib/session';
+import { ThemeAndPwaControls } from './ThemeAndPwaControls';
 
 interface NotificacionItem {
   id: number;
@@ -134,8 +135,9 @@ export function AppShell({
           </nav>
         </div>
 
-        {/* Derecha: PRÓXIMAS ALERTAS ▾ + Usuario/Salir */}
-        <div className="flex items-center gap-3">
+        {/* Derecha: Instalar App + Temas + PRÓXIMAS ALERTAS ▾ + Salir */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          <ThemeAndPwaControls />
           <div className="relative">
             <button
               type="button"
