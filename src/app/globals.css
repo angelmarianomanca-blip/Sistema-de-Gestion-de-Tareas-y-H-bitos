@@ -63,6 +63,13 @@ html[data-theme='light'] .bg-\[\#050608\]\/92 {
 html[data-theme='light'] .text-white {
   color: #0f172a !important;
 }
+html[data-theme='light'] .text-white\/55 {
+  color: rgba(15, 23, 42, 0.52) !important;
+}
+html[data-theme='light'] .text-white\/80,
+html[data-theme='light'] .text-white\/90 {
+  color: rgba(15, 23, 42, 0.85) !important;
+}
 html[data-theme='light'] .text-neutral-200,
 html[data-theme='light'] .text-neutral-200\/95,
 html[data-theme='light'] .text-neutral-300 {
