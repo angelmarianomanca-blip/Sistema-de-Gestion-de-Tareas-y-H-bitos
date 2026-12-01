@@ -51,51 +51,137 @@ html[data-theme='forest'] .sx-atmosphere {
     linear-gradient(180deg, #050d0a 0%, #081510 55%, #050d0a 100%);
 }
 
+/* =========================================================================
+   TEMA CLARO EDITORIAL (Alto contraste, limpio y legible en todos los módulos)
+   ========================================================================= */
 html[data-theme='light'] .bg-\[\#050608\],
 html[data-theme='light'] .bg-\[\#050608\]\/80,
 html[data-theme='light'] .bg-\[\#050608\]\/92 {
   background-color: #f5f6f8 !important;
-  color: #0b0d12 !important;
+  color: #0f172a !important;
 }
 html[data-theme='light'] .text-white {
-  color: #0b0d12 !important;
+  color: #0f172a !important;
 }
 html[data-theme='light'] .text-neutral-200,
+html[data-theme='light'] .text-neutral-200\/95,
 html[data-theme='light'] .text-neutral-300 {
-  color: #334155 !important;
+  color: #1e293b !important;
 }
 html[data-theme='light'] .text-neutral-400,
 html[data-theme='light'] .text-neutral-500 {
-  color: #64748b !important;
+  color: #475569 !important;
 }
+html[data-theme='light'] .text-gold-300,
+html[data-theme='light'] .text-gold-400 {
+  color: #9a6b12 !important;
+}
+html[data-theme='light'] .text-emerald-400 {
+  color: #047857 !important;
+}
+html[data-theme='light'] .text-rose-400 {
+  color: #be123c !important;
+}
+html[data-theme='light'] .text-amber-300,
+html[data-theme='light'] .text-amber-400 {
+  color: #b45309 !important;
+}
+
+/* Superficies y bordes sutiles en modo claro */
 html[data-theme='light'] .sx-surface {
   background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+html[data-theme='light'] .sx-surface-hover:hover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.22);
 }
 html[data-theme='light'] .sx-glass {
   background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.12);
+  border-color: rgba(15, 23, 42, 0.14);
 }
+html[data-theme='light'] .sx-row {
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+html[data-theme='light'] .sx-row:hover {
+  background: rgba(15, 23, 42, 0.035);
+}
+html[data-theme='light'] .border-white\/\[0\.05\],
+html[data-theme='light'] .border-white\/\[0\.06\],
+html[data-theme='light'] .border-white\/\[0\.07\],
+html[data-theme='light'] .border-white\/\[0\.08\],
+html[data-theme='light'] .border-white\/10,
+html[data-theme='light'] .border-white\/15 {
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+html[data-theme='light'] .divide-white\/\[0\.06\] > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+/* Fondos translúcidos blancos -> pizarra suave en modo claro */
+html[data-theme='light'] .bg-white\/\[0\.03\],
+html[data-theme='light'] .bg-white\/\[0\.04\],
+html[data-theme='light'] .bg-white\/\[0\.05\],
+html[data-theme='light'] .bg-white\/\[0\.06\],
+html[data-theme='light'] .bg-white\/\[0\.07\],
+html[data-theme='light'] .bg-white\/\[0\.08\],
+html[data-theme='light'] .bg-white\/\[0\.12\],
+html[data-theme='light'] .bg-white\/10,
+html[data-theme='light'] .bg-white\/15 {
+  background-color: rgba(15, 23, 42, 0.065) !important;
+}
+html[data-theme='light'] .bg-white {
+  background-color: #0f172a !important;
+  color: #ffffff !important;
+}
+html[data-theme='light'] .bg-white .text-black,
+html[data-theme='light'] .bg-white .text-black\/60,
+html[data-theme='light'] .bg-white .text-black\/70 {
+  color: #ffffff !important;
+}
+
+/* Botones e inputs en modo claro */
 html[data-theme='light'] .sx-input {
   background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.16);
-  color: #0b0d12;
+  border-color: rgba(15, 23, 42, 0.18);
+  color: #0f172a;
+}
+html[data-theme='light'] .sx-input option {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+html[data-theme='light'] .sx-btn-solid,
+html[data-theme='light'] .bg-rose-500 {
+  color: #ffffff !important;
 }
 html[data-theme='light'] .sx-btn-solid {
-  background: #0b0d12;
-  color: #ffffff;
+  background: #0f172a;
+}
+html[data-theme='light'] .sx-btn-solid:hover:not(:disabled) {
+  background: #1e293b;
 }
 html[data-theme='light'] .sx-btn {
   border-color: rgba(15, 23, 42, 0.35);
-  color: #0b0d12;
+  color: #0f172a;
+  background: #ffffff;
+}
+html[data-theme='light'] .sx-btn:hover:not(:disabled) {
+  background: #0f172a;
+  color: #ffffff !important;
+  border-color: #0f172a;
 }
 html[data-theme='light'] .sx-btn-ghost {
   background: rgba(15, 23, 42, 0.06);
   color: #1e293b;
 }
+html[data-theme='light'] .sx-btn-ghost:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
 html[data-theme='light'] .sx-atmosphere {
-  background: linear-gradient(135deg, #ffffff 0%, #eef2f7 60%, #e5ebf3 100%);
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: linear-gradient(135deg, #ffffff 0%, #f1f5f9 60%, #e2e8f0 100%);
+  border: 1px solid rgba(15, 23, 42, 0.1);
 }
 
 .font-display {
