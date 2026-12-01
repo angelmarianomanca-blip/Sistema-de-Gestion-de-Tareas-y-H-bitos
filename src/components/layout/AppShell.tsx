@@ -1,0 +1,265 @@
+'use client';
+
+import React, { useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import {
+  CalendarDays,
+  CalendarRange,
+  ChevronDown,
+  Flame,
+  Home,
+  LogOut,
+  Menu,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import type { SessionUser } from '@/lib/session';
+
+interface NotificacionItem {
+  id: number;
+  titulo: string;
+  mensaje: string;
+  leida: boolean;
+  fechaEvento: string;
+  diasRestantes: number;
+}
+
+export function AppShell({
+  user,
+  children,
+}: {
+  user: SessionUser;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [notifs, setNotifs] = useState<NotificacionItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const loadNotifs = useCallback(async () => {
+    try {
+      const res = await fetch('/api/notificaciones');
+      if (!res.ok) return;
+      const data = await res.json();
+      setNotifs(data.notificaciones || []);
+      setUnreadCount(data.noLeidasCount || 0);
+    } catch {
+      // silencioso
+    }
+  }, []);
+
+  useEffect(() => {
+    loadNotifs();
+  }, [loadNotifs, pathname]);
+
+  const markRead = async (id: number) => {
+    await fetch(`/api/notificaciones/${id}/leer`, { method: 'PATCH' });
+    loadNotifs();
+  };
+
+  const markAllRead = async () => {
+    await fetch('/api/notificaciones/leer-todas', { method: 'POST' });
+    toast.success('Alertas marcadas como leídas');
+    loadNotifs();
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    toast.success('Sesión cerrada');
+    router.push('/login');
+    router.refresh();
+  };
+
+  const navItems = [
+    { href: '/', label: 'Inicio', match: (r: string) => r === '/' },
+    { href: '/planificacion', label: 'Planificación', match: (r: string) => r.startsWith('/planificacion') },
+    { href: '/tareas', label: 'Tareas', match: (r: string) => r.startsWith('/tareas') },
+    { href: '/habitos', label: 'Hábitos', match: (r: string) => r.startsWith('/habitos') },
+    { href: '/calendario', label: 'Calendario', match: (r: string) => r.startsWith('/calendario') },
+    ...(user.rol === 'admin'
+      ? [{ href: '/usuarios', label: 'Usuarios', match: (r: string) => r.startsWith('/usuarios') }]
+      : []),
+    { href: '/perfil', label: 'Perfil', match: (r: string) => r.startsWith('/perfil') },
+  ];
+
+  const bottomItems = [
+    { href: '/', label: 'Inicio', icon: Home, match: (r: string) => r === '/' },
+    { href: '/planificacion', label: 'Semana', icon: CalendarRange, match: (r: string) => r.startsWith('/planificacion') },
+    { href: '/habitos', label: 'Hábitos', icon: Flame, match: (r: string) => r.startsWith('/habitos') },
+    { href: '/calendario', label: 'Calendario', icon: CalendarDays, match: (r: string) => r.startsWith('/calendario') },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#050608] text-white">
+      {/* Header translúcido minimalista estilo SpaceX (idéntico al mockup) */}
+      <header className="sticky top-0 z-40 h-16 bg-[#050608]/80 backdrop-blur-xl border-b border-white/[0.06] px-4 sm:px-8 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-6 lg:gap-9">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="md:hidden p-1.5 text-neutral-300 hover:text-white"
+            aria-label="Menú"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
+
+          <Link
+            href="/"
+            className="font-display text-2xl font-bold tracking-[0.3em] text-white hover:opacity-80 transition"
+          >
+            SIGTH
+          </Link>
+
+          <nav className="hidden md:flex items-center gap-6">
+            {navItems.map((item) => {
+              const active = item.match(pathname);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`font-mono-tech text-[11px] uppercase tracking-[0.14em] py-1 transition relative ${
+                    active ? 'text-white font-semibold' : 'text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span className="absolute left-0 right-0 -bottom-1 h-[2px] bg-white rounded-full" />
+                  )}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Derecha: PRÓXIMAS ALERTAS ▾ + Usuario/Salir */}
+        <div className="flex items-center gap-3">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setNotifOpen((v) => !v)}
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.11] text-white font-mono-tech text-[10px] uppercase tracking-[0.14em] transition"
+            >
+              <span className="hidden sm:inline">Próximas Alertas</span>
+              <span className="sm:hidden">Alertas</span>
+              {unreadCount > 0 && (
+                <span className="w-5 h-5 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                  {unreadCount}
+                </span>
+              )}
+              <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
+            </button>
+
+            {notifOpen && (
+              <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-24px)] sx-glass rounded-2xl shadow-2xl z-50 overflow-hidden animate-reveal">
+                <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
+                  <span className="font-mono-tech text-[10px] uppercase text-neutral-300">
+                    Alertas ({unreadCount})
+                  </span>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={markAllRead}
+                      className="text-[11px] text-neutral-400 hover:text-white"
+                    >
+                      Marcar todas
+                    </button>
+                  )}
+                </div>
+                <div className="divide-y divide-white/[0.06] max-h-72 overflow-y-auto">
+                  {notifs.length === 0 ? (
+                    <div className="p-5 text-center text-xs text-neutral-500">
+                      No hay alertas pendientes.
+                    </div>
+                  ) : (
+                    notifs.map((n) => (
+                      <div
+                        key={n.id}
+                        onClick={() => markRead(n.id)}
+                        className={`p-3.5 cursor-pointer hover:bg-white/[0.05] transition ${
+                          n.leida ? 'opacity-45' : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-xs font-semibold text-white">{n.titulo}</span>
+                          {!n.leida && (
+                            <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0 mt-1" />
+                          )}
+                        </div>
+                        <p className="text-[11px] text-neutral-400 mt-1">{n.mensaje}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            title={`Cerrar sesión (${user.nombre})`}
+            className="hidden sm:inline-flex items-center gap-1.5 text-neutral-400 hover:text-white text-xs transition"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Menú móvil desplegable */}
+      {mobileMenuOpen && (
+        <div className="md:hidden sx-glass border-b border-white/[0.08] px-4 py-3 space-y-1 z-30 animate-reveal">
+          {navItems.map((item) => {
+            const active = item.match(pathname);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                onClick={() => setMobileMenuOpen(false)}
+                className={`block px-3 py-2 rounded-xl font-mono-tech text-xs uppercase tracking-wider ${
+                  active ? 'bg-white text-black font-semibold' : 'text-neutral-300 hover:bg-white/5'
+                }`}
+              >
+                {item.label}
+              </Link>
+            );
+          })}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="w-full text-left px-3 py-2 rounded-xl font-mono-tech text-xs uppercase tracking-wider text-rose-400"
+          >
+            Cerrar sesión
+          </button>
+        </div>
+      )}
+
+      {/* Contenido principal */}
+      <main className="flex-1 px-4 sm:px-8 py-6 sm:py-10 pb-24 md:pb-14">
+        {children}
+      </main>
+
+      {/* Bottom Bar Móvil PWA (4 accesos directos al pulgar) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#050608]/92 backdrop-blur-xl border-t border-white/[0.08] flex items-center justify-around px-2 z-40">
+        {bottomItems.map((item) => {
+          const active = item.match(pathname);
+          const Icon = item.icon;
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`flex flex-col items-center justify-center flex-1 py-1.5 rounded-xl font-mono-tech text-[9px] uppercase tracking-wider transition ${
+                active ? 'text-white' : 'text-neutral-500'
+              }`}
+            >
+              <Icon className="w-4 h-4 mb-1" />
+              <span>{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}

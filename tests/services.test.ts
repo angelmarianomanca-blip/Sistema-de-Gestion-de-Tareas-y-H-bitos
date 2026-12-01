@@ -1,0 +1,291 @@
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { eq, and } from 'drizzle-orm';
+import { db, resetDbSingleton } from '@/db';
+import { runMigrations } from '@/db/migrate';
+import { seedDatabase } from '@/db/seed';
+import { registrosHabitos, tareas, usuarios } from '@/db/schema';
+import { ApiError } from '@/lib/errors';
+import { addDaysIso, getTodayArgentina } from '@/lib/format';
+import { mapUsuarioToPublic, type SessionUser } from '@/lib/session';
+import { registrarAnimo, listarAnimo } from '@/services/animo.service';
+import { crearFechaImportante } from '@/services/calendario.service';
+import { obtenerCitaDelDia } from '@/services/citas.service';
+import {
+  crearHabito,
+  listarHabitosConMes,
+  registrarDiaHabito,
+} from '@/services/habitos.service';
+import {
+  generarNotificacionesAnticipadas,
+  listarNotificaciones,
+} from '@/services/notificaciones.service';
+import {
+  aceptarPlanificacion,
+  crearPlanificacion,
+} from '@/services/planificaciones.service';
+import {
+  actualizarTarea,
+  calcularDescansoRecomendado,
+  cambiarEstadoTarea,
+  crearTarea,
+  listarTareas,
+  obtenerTareaPorId,
+} from '@/services/tareas.service';
+import {
+  actualizarUsuario,
+  eliminarUsuario,
+  listarUsuarios,
+} from '@/services/usuarios.service';
+
+const TEST_DB_PATH = path.resolve(process.cwd(), 'test-sigth.db');
+const TEST_DB_URL = `file:${TEST_DB_PATH.replace(/\\/g, '/')}`;
+
+let adminUser: SessionUser;
+let standardUser: SessionUser;
+
+describe('SIGTH — Suite de Verificación de Servicios y Reglas de Negocio', () => {
+  beforeAll(async () => {
+    if (fs.existsSync(TEST_DB_PATH)) fs.unlinkSync(TEST_DB_PATH);
+    process.env.DATABASE_URL = TEST_DB_URL;
+    resetDbSingleton(TEST_DB_URL);
+    await runMigrations();
+    await seedDatabase();
+
+    const [aRow] = await db
+      .select()
+      .from(usuarios)
+      .where(eq(usuarios.email, 'admin@sigth.test'))
+      .limit(1);
+    const [uRow] = await db
+      .select()
+      .from(usuarios)
+      .where(eq(usuarios.email, 'usuario@sigth.test'))
+      .limit(1);
+
+    adminUser = mapUsuarioToPublic(aRow);
+    standardUser = mapUsuarioToPublic(uRow);
+  }, 30000);
+
+  afterAll(() => {
+    if (fs.existsSync(TEST_DB_PATH)) {
+      try {
+        fs.unlinkSync(TEST_DB_PATH);
+      } catch {
+        // Windows lock cleanup ignorado
+      }
+    }
+  });
+
+  // (a) Sincronización bidireccional Tareas <-> Hábitos sin duplicados (RF-HA4, Regla 1)
+  it('(a) sincroniza bidireccionalmente Tareas <-> Hábitos sin duplicar registros', async () => {
+    const hoy = getTodayArgentina();
+    const habito = await crearHabito(adminUser, {
+      nombre: 'Hacer gimnasia test sync',
+      descripcion: 'Test sincronización',
+      duracionObjetivoDias: 30,
+      fechaInicio: hoy,
+      frecuenciaTipo: 'diaria',
+      diasSemana: [0, 1, 2, 3, 4, 5, 6],
+      horaSugerida: '18:00',
+      duracionMinutos: 60,
+      tipoEsfuerzo: 'fisico',
+      intensidad: 'alta',
+      mantenerEnTareas: true,
+    });
+
+    // 1. Marcar desde Hábitos -> debe actualizar la tarea proyectada del mismo día
+    await registrarDiaHabito(adminUser, habito.id, {
+      fecha: hoy,
+      estado: 'completada',
+    });
+
+    const [tareaSync1] = await db
+      .select()
+      .from(tareas)
+      .where(and(eq(tareas.habitoId, habito.id), eq(tareas.fecha, hoy)))
+      .limit(1);
+    expect(tareaSync1).toBeDefined();
+    expect(tareaSync1.estado).toBe('completada');
+
+    // 2. Marcar desde Tareas como 'a_medias' -> debe actualizar `registros_habitos` sin duplicar
+    await cambiarEstadoTarea(adminUser, tareaSync1.id, { estado: 'a_medias' });
+
+    const regs = await db
+      .select()
+      .from(registrosHabitos)
+      .where(
+        and(eq(registrosHabitos.habitoId, habito.id), eq(registrosHabitos.fecha, hoy))
+      );
+    expect(regs).toHaveLength(1);
+    expect(regs[0].estado).toBe('a_medias');
+
+    // 3. Verificar en listado mensual de hábitos
+    const [y, m] = hoy.split('-').map(Number);
+    const mensual = await listarHabitosConMes(adminUser, y, m);
+    const found = mensual.habitos.find((h) => h.id === habito.id);
+    expect(found?.registrosMes[hoy]).toBe('a_medias');
+  });
+
+  // (b) Cálculo determinista de descansos recomendados (RF-TA3, Regla 4)
+  it('(b) calcula descansos recomendados deterministas según esfuerzo, intensidad y duración', () => {
+    const ligero = calcularDescansoRecomendado('ligero', 'baja', 30);
+    expect(ligero.descansoRecomendadoMin).toBe(10);
+
+    const medio = calcularDescansoRecomendado('mental', 'media', 60);
+    expect(medio.descansoRecomendadoMin).toBe(15);
+
+    const altoMental = calcularDescansoRecomendado('mental', 'alta', 120);
+    expect(altoMental.descansoRecomendadoMin).toBe(30);
+    expect(altoMental.sugerenciaDescanso.toLowerCase()).toContain('caminata');
+
+    const altoFisico = calcularDescansoRecomendado('fisico', 'alta', 90);
+    expect(altoFisico.descansoRecomendadoMin).toBe(25);
+    expect(altoFisico.sugerenciaDescanso.toLowerCase()).toContain('hidratarse');
+  });
+
+  // (c) Dependencias padre/hija y rechazo de ciclos (RF-TA4, Regla 2)
+  it('(c) soporta dependencias duales padre/hija y rechaza ciclos con 422 DEPENDENCIA_CIRCULAR', async () => {
+    const { tarea: padre } = await crearTarea(adminUser, {
+      titulo: 'Turno médico test',
+      fecha: '2026-11-10',
+      horaInicio: '10:00',
+      duracionMinutos: 60,
+      tipoEsfuerzo: 'ligero',
+      intensidad: 'media',
+    });
+
+    const { tarea: hija } = await crearTarea(adminUser, {
+      titulo: 'Estudio médico indicado test',
+      fecha: '2026-11-15',
+      horaInicio: '08:00',
+      duracionMinutos: 45,
+      tipoEsfuerzo: 'ligero',
+      intensidad: 'baja',
+      tareaPadreId: padre.id,
+    });
+
+    // Verificación dual: aparece desplegada en la padre Y aparece independientemente en el día 15/11
+    const detallePadre = await obtenerTareaPorId(adminUser, padre.id);
+    expect(detallePadre.dependenciasCount).toBe(1);
+    expect(detallePadre.dependencias[0].id).toBe(hija.id);
+
+    const agenda15 = await listarTareas(adminUser, {
+      desde: '2026-11-15',
+      hasta: '2026-11-15',
+    });
+    expect(agenda15.data.some((t) => t.id === hija.id)).toBe(true);
+
+    // Intento de ciclo A -> B -> A rechazado con 422 DEPENDENCIA_CIRCULAR
+    await expect(
+      actualizarTarea(adminUser, padre.id, { tareaPadreId: hija.id })
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'DEPENDENCIA_CIRCULAR',
+    });
+
+    // Intento de auto-dependencia A -> A rechazado
+    await expect(
+      actualizarTarea(adminUser, padre.id, { tareaPadreId: padre.id })
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'DEPENDENCIA_CIRCULAR',
+    });
+  });
+
+  // (d) Confirmación de planificación semanal y registro de ánimo (RF-PL4, RF-PL6)
+  it('(d) crea borrador semanal, confirma la planificación y registra estado de ánimo', async () => {
+    const plan = await crearPlanificacion(adminUser, {
+      semanaInicio: '2027-02-01',
+      estado: 'borrador',
+      observaciones: 'Semana de prueba',
+      bloques: [
+        {
+          fecha: '2027-02-01',
+          horaInicio: '08:30',
+          horaFin: '16:30',
+          descripcion: 'Jornada oficina',
+          origenIa: false,
+        },
+      ],
+    });
+    expect(plan.estado).toBe('borrador');
+
+    const aceptada = await aceptarPlanificacion(adminUser, plan.id);
+    expect(aceptada.estado).toBe('aceptada');
+    expect(aceptada.bloquesLaborales).toHaveLength(1);
+
+    const animo = await registrarAnimo(adminUser, {
+      fecha: '2027-02-01',
+      animo: 'excelente',
+      nota: 'Día muy productivo',
+      planificacionId: plan.id,
+    });
+    expect(animo.animo).toBe('excelente');
+
+    const animos = await listarAnimo(adminUser, '2027-02-01', '2027-02-07');
+    expect(animos).toHaveLength(1);
+  });
+
+  // (e) Alertas exactas a 30 días idempotentes (RF-CA3, Regla 6)
+  it('(e) genera alertas exactas a 30 días de forma idempotente sin duplicados', async () => {
+    const hoy = getTodayArgentina();
+    const fechaEn20Dias = addDaysIso(hoy, 20);
+
+    const f = await crearFechaImportante(standardUser, {
+      titulo: 'Renovación DNI test',
+      descripcion: 'Turno registro civil',
+      fecha: fechaEn20Dias,
+      categoria: 'tramite',
+      recurrenteAnual: false,
+      diasAnticipacion: 30,
+    });
+
+    await generarNotificacionesAnticipadas(standardUser.id, hoy);
+    await generarNotificacionesAnticipadas(standardUser.id, hoy);
+
+    const res = await listarNotificaciones(standardUser);
+    const matching = res.notificaciones.filter((n) => n.fechaImportanteId === f.id);
+    expect(matching).toHaveLength(1);
+    expect(matching[0].tipo).toBe('alerta_30_dias');
+    expect(matching[0].diasRestantes).toBe(20);
+  });
+
+  // (f) Rotación diaria determinista de citas bíblicas (RF-IN1, Regla 7)
+  it('(f) rota diariamente citas bíblicas distintas de manera determinista', async () => {
+    const c1 = await obtenerCitaDelDia(adminUser, '2026-11-01');
+    const c2 = await obtenerCitaDelDia(adminUser, '2026-11-02');
+    const c3 = await obtenerCitaDelDia(adminUser, '2026-11-03');
+    const c1Repeat = await obtenerCitaDelDia(adminUser, '2026-11-01');
+
+    expect(c1.citaDelDia).not.toBeNull();
+    expect(c2.citaDelDia).not.toBeNull();
+    expect(c3.citaDelDia).not.toBeNull();
+    expect(c1.citaDelDia?.id).toBe(c1Repeat.citaDelDia?.id);
+    expect(c1.citaDelDia?.id).not.toBe(c2.citaDelDia?.id);
+    expect(c2.citaDelDia?.id).not.toBe(c3.citaDelDia?.id);
+  });
+
+  // (g) Autorización 403 para usuario estándar en rutas de admin + autoprotección admin (Regla 8 y 11)
+  it('(g) rechaza con 403 SIN_PERMISO a usuario estándar en administración y protege al admin titular', async () => {
+    await expect(listarUsuarios(standardUser)).rejects.toThrow(ApiError);
+    await expect(listarUsuarios(standardUser)).rejects.toMatchObject({
+      status: 403,
+      code: 'SIN_PERMISO',
+    });
+
+    // Autoprotección admin: no puede desactivarse ni eliminarse
+    await expect(
+      actualizarUsuario(adminUser, adminUser.id, { activo: false })
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'OPERACION_SOBRE_SI_MISMO',
+    });
+
+    await expect(eliminarUsuario(adminUser, adminUser.id)).rejects.toMatchObject({
+      status: 422,
+      code: 'OPERACION_SOBRE_SI_MISMO',
+    });
+  });
+});
