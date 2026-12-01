@@ -37,6 +37,7 @@ export function ImportarPdfClient({
     initialDraft?.origenPdfNombre ?? null
   );
   const [nombreReconocido, setNombreReconocido] = useState<string | null>(null);
+  const [nombreBuscar, setNombreBuscar] = useState(aliasPdf.join(', '));
   const [advertencias, setAdvertencias] = useState<string[]>([]);
   const [bloques, setBloques] = useState<BloqueEditable[]>(
     initialDraft?.bloquesLaborales ?? []
@@ -55,6 +56,9 @@ export function ImportarPdfClient({
       const form = new FormData();
       form.append('archivo', file);
       form.append('semanaInicio', semanaInicio);
+      if (nombreBuscar.trim()) {
+        form.append('nombreBuscar', nombreBuscar.trim());
+      }
 
       const res = await fetch('/api/planificaciones/importar-pdf', {
         method: 'POST',
@@ -200,7 +204,7 @@ export function ImportarPdfClient({
 
       {/* Carga PDF + semana */}
       <div className="sx-surface p-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div className="flex flex-wrap items-end gap-4">
+        <div className="flex flex-wrap items-end gap-4 flex-1">
           <FormField label="Semana de referencia (Lunes)">
             <input
               type="date"
@@ -209,20 +213,21 @@ export function ImportarPdfClient({
               className="sx-input px-3.5 py-2 text-xs font-mono-tech"
             />
           </FormField>
-          <div className="text-xs text-neutral-400 space-y-0.5">
-            <div>
-              Alias configurados:{' '}
-              <span className="text-white font-mono-tech">
-                {aliasPdf.length > 0 ? aliasPdf.join(', ') : 'Solo nombre principal'}
-              </span>
+          <FormField label="Nombre / Alias a buscar en el PDF">
+            <input
+              type="text"
+              value={nombreBuscar}
+              onChange={(e) => setNombreBuscar(e.target.value)}
+              placeholder="Ej. ANGEL MARIANO MANCA"
+              className="sx-input px-3.5 py-2 text-xs min-w-[240px]"
+            />
+          </FormField>
+          {archivoNombre && (
+            <div className="font-mono-tech text-[11px] text-emerald-400 pb-2">
+              Archivo: {archivoNombre}{' '}
+              {nombreReconocido ? `· Reconocido: ${nombreReconocido}` : ''}
             </div>
-            {archivoNombre && (
-              <div className="font-mono-tech text-[11px] text-emerald-400">
-                Archivo: {archivoNombre}{' '}
-                {nombreReconocido ? `· Reconocido: ${nombreReconocido}` : ''}
-              </div>
-            )}
-          </div>
+          )}
         </div>
 
         <label className="sx-btn cursor-pointer shrink-0">

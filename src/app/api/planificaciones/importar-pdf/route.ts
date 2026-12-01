@@ -7,6 +7,7 @@ export const POST = withAuthApi(async ({ req, user }) => {
   const formData = await req.formData();
   const archivo = formData.get('archivo');
   const semanaInicio = formData.get('semanaInicio');
+  const nombreBuscar = formData.get('nombreBuscar');
 
   if (!archivo || !(archivo instanceof File)) {
     throw new ApiError(400, 'PDF_INVALIDO', 'Debés enviar el campo "archivo" con un archivo PDF.');
@@ -17,6 +18,7 @@ export const POST = withAuthApi(async ({ req, user }) => {
     archivoBuffer: Buffer.from(arrayBuffer),
     archivoNombre: archivo.name || 'horarios.pdf',
     semanaInicioOpcional: typeof semanaInicio === 'string' && semanaInicio ? semanaInicio : null,
+    nombreBuscarOpcional: typeof nombreBuscar === 'string' && nombreBuscar ? nombreBuscar : null,
   });
 
   return NextResponse.json(result, { status: 201 });

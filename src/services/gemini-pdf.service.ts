@@ -10,18 +10,26 @@ import { obtenerPlanificacionPorId } from './planificaciones.service';
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
 
-const geminiResponseSchema = z.object({
+function normalizeTime(raw: string): string {
+  const m = raw.trim().match(/^(\d{1,2})[:.h](\d{2})/);
+  if (!m) return '09:00';
+  const hh = Math.min(23, Math.max(0, Number(m[1])));
+  const mm = Math.min(59, Math.max(0, Number(m[2])));
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+const geminiRawSchema = z.object({
   nombreReconocido: z.string().nullable().optional(),
-  semanaInicioDetectada: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  semanaInicioDetectada: z.string().nullable().optional(),
   advertencias: z.array(z.string()).default([]),
   bloques: z
     .array(
       z.object({
         fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        horaInicio: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-        horaFin: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-        descripcion: z.string().min(1).max(180),
-        confianza: z.number().min(0).max(1),
+        horaInicio: z.string(),
+        horaFin: z.string(),
+        descripcion: z.string().min(1).max(180).default('Jornada laboral'),
+        confianza: z.number().min(0).max(1).default(0.9),
       })
     )
     .default([]),
@@ -30,7 +38,7 @@ const geminiResponseSchema = z.object({
 /**
  * Implementa RF-PL1, RF-PL2, Regla 3 y Regla 9:
  * Valida magic bytes `%PDF-`, invoca Google Gemini con JSON Schema estructurado en servidor
- * y crea/actualiza un `borrador` sin jamás pisar una planificación ya `aceptada`.
+ * (con fallback automático de modelos) y crea/actualiza un `borrador` sin pisar semanas `aceptada`.
  */
 export async function importarPdfLaboralConGemini(
   usuarioActual: SessionUser,
@@ -38,9 +46,10 @@ export async function importarPdfLaboralConGemini(
     archivoBuffer: Buffer;
     archivoNombre: string;
     semanaInicioOpcional?: string | null;
+    nombreBuscarOpcional?: string | null;
   }
 ) {
-  const { archivoBuffer, archivoNombre, semanaInicioOpcional } = params;
+  const { archivoBuffer, archivoNombre, semanaInicioOpcional, nombreBuscarOpcional } = params;
 
   if (!archivoBuffer || archivoBuffer.length === 0) {
     throw new ApiError(400, 'PDF_INVALIDO', 'Debés adjuntar un archivo PDF.');
@@ -66,74 +75,99 @@ export async function importarPdfLaboralConGemini(
     );
   }
 
-  const modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-flash-latest';
-  const aliasList = Array.from(new Set([usuarioActual.nombre, ...usuarioActual.aliasPdf]));
+  const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-flash-lite-latest';
+  const candidateModels = Array.from(
+    new Set([
+      primaryModel,
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
+      'gemini-3-flash-preview',
+    ])
+  );
+
+  const aliasList = Array.from(
+    new Set(
+      [
+        ...(nombreBuscarOpcional ? nombreBuscarOpcional.split(',').map((s) => s.trim()).filter(Boolean) : []),
+        usuarioActual.nombre,
+        ...usuarioActual.aliasPdf,
+      ].filter(Boolean)
+    )
+  );
   const semanaRef = semanaInicioOpcional
     ? getMondayOfWeek(semanaInicioOpcional)
     : getMondayOfWeek(getTodayArgentina());
 
-  let parsedAi: z.infer<typeof geminiResponseSchema>;
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const prompt = [
-      `Analizá este archivo PDF de horarios laborales.`,
-      `Buscá exclusivamente los días y horarios correspondientes a la persona con nombre o alias: ${aliasList.join(', ')}.`,
-      `Semana de referencia sugerida (lunes): ${semanaRef}. Si el PDF indica fechas exactas, devolvelas en formato AAAA-MM-DD.`,
-      `Devolvé únicamente los bloques laborales detectados con horaInicio (HH:mm), horaFin (HH:mm), descripcion (puesto/turno/sede) y confianza (0 a 1).`,
-      `Si alguna celda es dudosa o poco legible, asignale confianza < 0.8 e incluí una advertencia breve.`,
-    ].join('\n');
+  const ai = new GoogleGenAI({ apiKey });
+  const prompt = [
+    `Analizá este archivo PDF de horarios laborales.`,
+    `Buscá exclusivamente los días y horarios correspondientes a la persona con cualquiera de estos nombres o alias (sin distinguir mayúsculas, tildes ni orden Apellido/Nombre): ${aliasList.join(' | ')}.`,
+    `Semana de referencia (lunes): ${semanaRef}. Si el PDF indica fechas exactas de esa semana, usalas en formato AAAA-MM-DD; si solo indica días de la semana (Lunes..Domingo), calculá la fecha exacta a partir del lunes ${semanaRef}.`,
+    `Devolvé únicamente los días en los que la persona trabaja (omití francos/libres), con horaInicio y horaFin en formato 24h HH:mm (ej. 08:00, 14:30), descripcion (puesto/turno/sector) y confianza (0 a 1).`,
+    `Si no encontrás el nombre exacto, explicá en advertencias qué nombres similares aparecen en el PDF.`,
+  ].join('\n');
 
-    const response = await ai.models.generateContent({
-      model: modelName,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: 'application/pdf',
-                data: archivoBuffer.toString('base64'),
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            nombreReconocido: { type: Type.STRING, nullable: true },
-            semanaInicioDetectada: { type: Type.STRING, nullable: true },
-            advertencias: { type: Type.ARRAY, items: { type: Type.STRING } },
-            bloques: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  fecha: { type: Type.STRING },
-                  horaInicio: { type: Type.STRING },
-                  horaFin: { type: Type.STRING },
-                  descripcion: { type: Type.STRING },
-                  confianza: { type: Type.NUMBER },
+  let parsedAi: z.infer<typeof geminiRawSchema> | null = null;
+  let lastError: unknown = null;
+
+  for (const modelName of candidateModels) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType: 'application/pdf',
+                  data: archivoBuffer.toString('base64'),
                 },
-                required: ['fecha', 'horaInicio', 'horaFin', 'descripcion', 'confianza'],
+              },
+            ],
+          },
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              nombreReconocido: { type: Type.STRING, nullable: true },
+              semanaInicioDetectada: { type: Type.STRING, nullable: true },
+              advertencias: { type: Type.ARRAY, items: { type: Type.STRING } },
+              bloques: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    fecha: { type: Type.STRING },
+                    horaInicio: { type: Type.STRING },
+                    horaFin: { type: Type.STRING },
+                    descripcion: { type: Type.STRING },
+                    confianza: { type: Type.NUMBER },
+                  },
+                  required: ['fecha', 'horaInicio', 'horaFin', 'descripcion', 'confianza'],
+                },
               },
             },
+            required: ['bloques', 'advertencias'],
           },
-          required: ['bloques', 'advertencias'],
         },
-      },
-    });
+      });
 
-    const text = response.text;
-    if (!text) {
-      throw new Error('Respuesta vacía de Gemini.');
+      const text = response.text;
+      if (!text) throw new Error('Respuesta vacía de Gemini.');
+      parsedAi = geminiRawSchema.parse(JSON.parse(text));
+      break;
+    } catch (err) {
+      lastError = err;
+      console.warn(`[SIGTH GEMINI] Falló modelo ${modelName}:`, err instanceof Error ? err.message : err);
     }
-    parsedAi = geminiResponseSchema.parse(JSON.parse(text));
-  } catch (err) {
-    console.error('[SIGTH GEMINI ERROR]', err);
+  }
+
+  if (!parsedAi) {
+    console.error('[SIGTH GEMINI ERROR FINAL]', lastError);
     throw new ApiError(
       503,
       'SERVICIO_IA_NO_DISPONIBLE',
@@ -141,11 +175,19 @@ export async function importarPdfLaboralConGemini(
     );
   }
 
+  const normalizedBloques = parsedAi.bloques.map((b) => ({
+    ...b,
+    horaInicio: normalizeTime(b.horaInicio),
+    horaFin: normalizeTime(b.horaFin),
+  }));
+
+  const detectedDate =
+    parsedAi.semanaInicioDetectada && /^\d{4}-\d{2}-\d{2}$/.test(parsedAi.semanaInicioDetectada)
+      ? parsedAi.semanaInicioDetectada
+      : null;
+
   const semanaInicio = getMondayOfWeek(
-    semanaInicioOpcional ||
-      parsedAi.semanaInicioDetectada ||
-      parsedAi.bloques[0]?.fecha ||
-      semanaRef
+    semanaInicioOpcional || detectedDate || normalizedBloques[0]?.fecha || semanaRef
   );
   const semanaFin = addDaysIso(semanaInicio, 6);
   const [anio, mes] = semanaInicio.split('-').map(Number);
@@ -178,6 +220,9 @@ export async function importarPdfLaboralConGemini(
         .update(planificacionesSemanales)
         .set({
           origenPdfNombre: archivoNombre,
+          observaciones:
+            parsedAi.advertencias.join(' ') ||
+            `Borrador generado desde ${archivoNombre} (${parsedAi.nombreReconocido ?? aliasList[0]}).`,
           updatedAt: new Date().toISOString(),
         })
         .where(eq(planificacionesSemanales.id, id));
@@ -195,13 +240,15 @@ export async function importarPdfLaboralConGemini(
           semanaFin,
           estado: 'borrador',
           origenPdfNombre: archivoNombre,
-          observaciones: parsedAi.advertencias.join(' ') || 'Borrador generado desde PDF.',
+          observaciones:
+            parsedAi.advertencias.join(' ') ||
+            `Borrador generado desde ${archivoNombre} (${parsedAi.nombreReconocido ?? aliasList[0]}).`,
         })
         .returning();
       id = created.id;
     }
 
-    for (const b of parsedAi.bloques) {
+    for (const b of normalizedBloques) {
       await tx.insert(bloquesLaborales).values({
         planificacionId: id,
         usuarioId: usuarioActual.id,
@@ -221,8 +268,8 @@ export async function importarPdfLaboralConGemini(
 
   return {
     planificacion,
-    bloquesDetectados: parsedAi.bloques,
-    nombreReconocido: parsedAi.nombreReconocido ?? usuarioActual.nombre,
+    bloquesDetectados: normalizedBloques,
+    nombreReconocido: parsedAi.nombreReconocido ?? aliasList[0] ?? usuarioActual.nombre,
     advertencias: parsedAi.advertencias,
   };
 }
