@@ -66,7 +66,7 @@ export async function importarPdfLaboralConGemini(
     );
   }
 
-  const modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  const modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-flash-latest';
   const aliasList = Array.from(new Set([usuarioActual.nombre, ...usuarioActual.aliasPdf]));
   const semanaRef = semanaInicioOpcional
     ? getMondayOfWeek(semanaInicioOpcional)
