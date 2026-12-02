@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { AlertTriangle, Check, FileDown, Pencil, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, FileDown, FileUp, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   ConfirmDialog,
@@ -12,6 +12,7 @@ import {
 } from '@/components/ui-primitives';
 import { formatDateAR, formatDuration } from '@/lib/format';
 import { ANIMO_META, ESFUERZO_META, ESTADO_META } from '@/lib/ui-meta';
+import type { PrioridadItem } from '@/components/prioridades/PrioridadesClient';
 
 interface BloqueItem {
   id: number;
@@ -69,19 +70,35 @@ export function PlanificacionDetailClient({
   initialPlan,
   tareasDisponibles,
   habitosActivos,
+  prioridadesIniciales,
+  aliasPdf,
 }: {
   initialPlan: PlanDetalle;
   tareasDisponibles: TareaItem[];
   habitosActivos: HabitoSimple[];
+  prioridadesIniciales: PrioridadItem[];
+  aliasPdf: string[];
 }) {
   const router = useRouter();
   const [plan, setPlan] = useState(initialPlan);
-  const [selectedDate, setSelectedDate] = useState(initialPlan.dias[0]?.fecha ?? initialPlan.semanaInicio);
+  const [prioridades, setPrioridades] = useState(prioridadesIniciales);
+  const [selectedDate, setSelectedDate] = useState(
+    initialPlan.dias[0]?.fecha ?? initialPlan.semanaInicio
+  );
   const [showAllDays, setShowAllDays] = useState(false);
 
-  // Modal + Actividad / Tarea / Hábito (3 pestañas idénticas al mockup)
-  const [activityModalDay, setActivityModalDay] = useState<{ fecha: string; label: string } | null>(null);
-  const [activityTab, setActivityTab] = useState<'nueva' | 'tareas' | 'habitos'>('nueva');
+  // Panel lateral "Armar mi semana" (Prioridades / Tareas / Hábitos siempre visibles)
+  const [drawerTab, setDrawerTab] = useState<'prioridades' | 'tareas' | 'habitos'>('prioridades');
+  const [quickPrioTitle, setQuickPrioTitle] = useState('');
+  const [quickPrioNivel, setQuickPrioNivel] = useState<'alta' | 'media' | 'baja'>('alta');
+
+  // Modal subir PDF laboral directo en la semana
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [nombreBuscarPdf, setNombreBuscarPdf] = useState(aliasPdf.join(', '));
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+
+  // Modal + Actividad nueva
+  const [newActivityDay, setNewActivityDay] = useState<{ fecha: string; label: string } | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newHora, setNewHora] = useState('17:30');
   const [newDur, setNewDur] = useState(45);
@@ -99,11 +116,24 @@ export function PlanificacionDetailClient({
   const [deletingTask, setDeletingTask] = useState<TareaItem | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const reloadPlan = async () => {
-    const res = await fetch(`/api/planificaciones/${plan.id}`);
-    if (res.ok) setPlan(await res.json());
+  const reloadAll = async () => {
+    const [pRes, prRes] = await Promise.all([
+      fetch(`/api/planificaciones/${plan.id}`),
+      fetch('/api/prioridades'),
+    ]);
+    if (pRes.ok) setPlan(await pRes.json());
+    if (prRes.ok) {
+      const json = await prRes.json();
+      setPrioridades(json.data || []);
+    }
     router.refresh();
   };
+
+  const activeDayObj = plan.dias.find((d) => d.fecha === selectedDate) ?? plan.dias[0];
+  const idsEnDia = new Set(activeDayObj?.tareas.map((t) => t.id) ?? []);
+  const habIdsEnDia = new Set(
+    activeDayObj?.tareas.map((t) => t.habitoId).filter((v): v is number => v !== null) ?? []
+  );
 
   const handleSetTaskStatus = async (
     taskId: number,
@@ -124,7 +154,7 @@ export function PlanificacionDetailClient({
         ? `Sincronizado Tareas ↔ Hábitos → ${ESTADO_META[estado].label}`
         : `Estado → ${ESTADO_META[estado].label}`
     );
-    await reloadPlan();
+    await reloadAll();
   };
 
   const handleSetAnimo = async (fecha: string, animo: keyof typeof ANIMO_META) => {
@@ -135,12 +165,12 @@ export function PlanificacionDetailClient({
     });
     if (res.ok) {
       toast.success(`Ánimo registrado: ${ANIMO_META[animo].label}`);
-      await reloadPlan();
+      await reloadAll();
     }
   };
 
   const handleCreateActivity = async () => {
-    if (!activityModalDay || !newTitle.trim()) {
+    if (!newActivityDay || !newTitle.trim()) {
       toast.error('Ingresá un título para la actividad.');
       return;
     }
@@ -152,7 +182,7 @@ export function PlanificacionDetailClient({
         body: JSON.stringify({
           titulo: newTitle.trim(),
           descripcion: 'Actividad agregada en planificación semanal.',
-          fecha: activityModalDay.fecha,
+          fecha: newActivityDay.fecha,
           horaInicio: newHora,
           duracionMinutos: newDur,
           tipoEsfuerzo: newEsf,
@@ -167,33 +197,78 @@ export function PlanificacionDetailClient({
       }
       toast.success('Actividad agregada a la jornada');
       setNewTitle('');
-      setActivityModalDay(null);
-      await reloadPlan();
+      setNewActivityDay(null);
+      await reloadAll();
     } finally {
       setSaving(false);
     }
   };
 
-  const handleAssignExistingTask = async (taskId: number, fecha: string) => {
-    const res = await fetch(`/api/tareas/${taskId}`, {
-      method: 'PATCH',
+  const handleQuickAddPrioridad = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickPrioTitle.trim()) return;
+    const res = await fetch('/api/prioridades', {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fecha, planificacionId: plan.id }),
+      body: JSON.stringify({
+        titulo: quickPrioTitle.trim(),
+        nivel: quickPrioNivel,
+        fechaObjetivo: selectedDate,
+      }),
     });
     if (res.ok) {
-      toast.success('Tarea asignada al día');
-      await reloadPlan();
+      setQuickPrioTitle('');
+      toast.success('Prioridad agregada');
+      await reloadAll();
     }
   };
 
-  const handleIncludeHabit = async (h: HabitoSimple, fecha: string) => {
+  const handleAddPrioridadToDay = async (p: PrioridadItem) => {
+    const res = await fetch('/api/tareas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        titulo: p.titulo,
+        descripcion: p.descripcion || 'Agendada desde Lista de Prioridades.',
+        fecha: selectedDate,
+        horaInicio: '10:00',
+        duracionMinutos: 45,
+        tipoEsfuerzo: 'mental',
+        intensidad: p.nivel === 'alta' ? 'alta' : p.nivel === 'media' ? 'media' : 'baja',
+        planificacionId: plan.id,
+      }),
+    });
+    if (res.ok) {
+      await fetch(`/api/prioridades/${p.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ estado: 'en_progreso' }),
+      });
+      toast.success(`Prioridad «${p.titulo}» sumada al ${formatDateAR(selectedDate)}`);
+      await reloadAll();
+    }
+  };
+
+  const handleAssignExistingTask = async (taskId: number) => {
+    const res = await fetch(`/api/tareas/${taskId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fecha: selectedDate, planificacionId: plan.id }),
+    });
+    if (res.ok) {
+      toast.success(`Tarea asignada al ${formatDateAR(selectedDate)}`);
+      await reloadAll();
+    }
+  };
+
+  const handleIncludeHabit = async (h: HabitoSimple) => {
     const res = await fetch('/api/tareas', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         titulo: h.nombre,
         descripcion: 'Hábito proyectado en planificación semanal.',
-        fecha,
+        fecha: selectedDate,
         horaInicio: h.horaSugerida || '18:00',
         duracionMinutos: h.duracionMinutos,
         tipoEsfuerzo: h.tipoEsfuerzo,
@@ -203,8 +278,37 @@ export function PlanificacionDetailClient({
       }),
     });
     if (res.ok) {
-      toast.success(`Hábito «${h.nombre}» incluido`);
-      await reloadPlan();
+      toast.success(`Hábito «${h.nombre}» incluido en ${formatDateAR(selectedDate)}`);
+      await reloadAll();
+    }
+  };
+
+  const handleUploadPdfDirect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingPdf(true);
+    try {
+      const form = new FormData();
+      form.append('archivo', file);
+      form.append('semanaInicio', plan.semanaInicio);
+      form.append('permitirActualizarAceptada', 'true');
+      if (nombreBuscarPdf.trim()) form.append('nombreBuscar', nombreBuscarPdf.trim());
+
+      const res = await fetch('/api/planificaciones/importar-pdf', {
+        method: 'POST',
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data?.error?.message || 'No se pudo procesar el PDF.');
+        return;
+      }
+      toast.success(`Horarios laborales extraídos de ${file.name}`);
+      setPdfModalOpen(false);
+      await reloadAll();
+    } finally {
+      setUploadingPdf(false);
+      e.target.value = '';
     }
   };
 
@@ -239,13 +343,11 @@ export function PlanificacionDetailClient({
               }
         ),
       });
-      if (!res.ok) {
-        toast.error('No se pudo guardar el bloque laboral.');
-        return;
+      if (res.ok) {
+        toast.success('Horario laboral guardado');
+        setBlockModal(null);
+        await reloadAll();
       }
-      toast.success('Horario laboral guardado');
-      setBlockModal(null);
-      await reloadPlan();
     } finally {
       setSaving(false);
     }
@@ -257,7 +359,7 @@ export function PlanificacionDetailClient({
     });
     if (res.ok) {
       toast.success('Bloque laboral eliminado');
-      await reloadPlan();
+      await reloadAll();
     }
   };
 
@@ -265,7 +367,7 @@ export function PlanificacionDetailClient({
     const res = await fetch(`/api/planificaciones/${plan.id}/aceptar`, { method: 'POST' });
     if (res.ok) {
       toast.success('Planificación aceptada');
-      await reloadPlan();
+      await reloadAll();
     }
   };
 
@@ -288,7 +390,7 @@ export function PlanificacionDetailClient({
       if (res.ok) {
         toast.success('Actividad actualizada');
         setEditingTask(null);
-        await reloadPlan();
+        await reloadAll();
       }
     } finally {
       setSaving(false);
@@ -301,7 +403,7 @@ export function PlanificacionDetailClient({
     if (res.ok) {
       toast.success('Actividad eliminada');
       setDeletingTask(null);
-      await reloadPlan();
+      await reloadAll();
     }
   };
 
@@ -313,21 +415,15 @@ export function PlanificacionDetailClient({
     ? plan.solapamientos
     : plan.solapamientos.filter((s) => s.fecha === selectedDate);
 
-  const currentModalDayObj = activityModalDay
-    ? plan.dias.find((d) => d.fecha === activityModalDay.fecha)
-    : null;
-  const idsEnDia = new Set(currentModalDayObj?.tareas.map((t) => t.id) ?? []);
-  const habIdsEnDia = new Set(
-    currentModalDayObj?.tareas.map((t) => t.habitoId).filter((v): v is number => v !== null) ?? []
-  );
+  const prioridadesActivas = prioridades.filter((p) => p.estado !== 'completada');
 
   return (
-    <div className="space-y-8 max-w-6xl mx-auto animate-reveal">
+    <div className="space-y-8 max-w-7xl mx-auto animate-reveal">
       <PageHeader
         backHref="/planificacion"
         backLabel="Historial semanal"
         title={`Semana ${formatDateAR(plan.semanaInicio)} al ${formatDateAR(plan.semanaFin)}`}
-        description={`Cumplimiento ${plan.cumplimientoPct}% · ${plan.horasLaborales} h laborales · Estado: ${plan.estado.toUpperCase()}`}
+        description={`Cumplimiento ${plan.cumplimientoPct}% · ${plan.horasLaborales} h laborales · Todo en un solo lugar para armar tu semana`}
         actions={
           <>
             {plan.estado === 'borrador' && (
@@ -335,6 +431,9 @@ export function PlanificacionDetailClient({
                 <Check className="w-3.5 h-3.5" /> Aceptar semana
               </button>
             )}
+            <button type="button" onClick={() => setPdfModalOpen(true)} className="sx-btn">
+              <FileUp className="w-3.5 h-3.5" /> Horarios PDF
+            </button>
             <button
               type="button"
               onClick={() => setShowAllDays((v) => !v)}
@@ -342,17 +441,14 @@ export function PlanificacionDetailClient({
             >
               {showAllDays ? 'Enfocar 1 día' : 'Ver 7 días'}
             </button>
-            <a
-              href={`/api/planificaciones/${plan.id}/exportar-pdf`}
-              className="sx-btn"
-            >
-              <FileDown className="w-3.5 h-3.5" /> Exportar PDF
+            <a href={`/api/planificaciones/${plan.id}/exportar-pdf`} className="sx-btn-ghost">
+              <FileDown className="w-3.5 h-3.5" /> Exportar
             </a>
           </>
         }
       />
 
-      {/* Tira horizontal interactiva Lun–Dom (idéntica al mockup) */}
+      {/* Tira horizontal interactiva Lun–Dom */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         {plan.dias.map((d) => {
           const active = !showAllDays && selectedDate === d.fecha;
@@ -392,7 +488,7 @@ export function PlanificacionDetailClient({
         })}
       </div>
 
-      {/* Solapamientos horarios (RF-TA7) */}
+      {/* Solapamientos horarios */}
       {visibleSolapamientos.length > 0 && (
         <div className="space-y-2">
           {visibleSolapamientos.map((s, idx) => (
@@ -409,364 +505,456 @@ export function PlanificacionDetailClient({
         </div>
       )}
 
-      {/* Detalle por día */}
-      <div className="space-y-10">
-        {visibleDays.map((d) => (
-          <div key={d.fecha} className="space-y-5 animate-reveal">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
-              <h2 className="font-display text-2xl uppercase font-semibold text-white">
-                {d.label}
-              </h2>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActivityTab('nueva');
-                    setActivityModalDay({ fecha: d.fecha, label: d.label });
-                  }}
-                  className="sx-btn-solid py-1.5 px-4 text-[10px]"
-                >
-                  + Actividad / Tarea / Hábito
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openBlockEditor(d.fecha, d.label)}
-                  className="sx-btn-ghost py-1.5 px-3 text-[10px]"
-                >
-                  + Horario laboral
-                </button>
-                <select
-                  value={d.animo?.animo ?? ''}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      handleSetAnimo(d.fecha, e.target.value as keyof typeof ANIMO_META);
-                    }
-                  }}
-                  className="sx-input text-xs px-3 py-1.5 font-mono-tech"
-                >
-                  <option value="">Ánimo del día...</option>
-                  {(Object.keys(ANIMO_META) as (keyof typeof ANIMO_META)[]).map((k) => (
-                    <option key={k} value={k}>
-                      Ánimo: {ANIMO_META[k].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Bloques laborales con CRUD inline */}
-            {d.bloquesLaborales.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {d.bloquesLaborales.map((b) => (
-                  <div
-                    key={b.id}
-                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.05] font-mono-tech text-[11px] text-neutral-300"
+      {/* Layout 2 columnas: Izquierda Jornada + Derecha Centro de Recursos (Prioridades, Tareas, Hábitos) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Columna izquierda: Día(s) de la semana */}
+        <div className="lg:col-span-8 space-y-10">
+          {visibleDays.map((d) => (
+            <div key={d.fecha} className="space-y-5 animate-reveal">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
+                <h2 className="font-display text-2xl uppercase font-semibold text-white">
+                  {d.label}
+                </h2>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setNewActivityDay({ fecha: d.fecha, label: d.label })}
+                    className="sx-btn-solid py-1.5 px-4 text-[10px]"
                   >
-                    <span className="text-white font-semibold">
-                      {b.horaInicio}–{b.horaFin}
-                    </span>
-                    <span className="text-white/25">·</span>
-                    <span>{b.descripcion}</span>
-                    <button
-                      type="button"
-                      onClick={() => openBlockEditor(d.fecha, d.label, b)}
-                      className="text-neutral-400 hover:text-white ml-1"
-                      title="Editar bloque"
-                    >
-                      <Pencil className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteBlock(b.id)}
-                      className="text-neutral-500 hover:text-rose-400"
-                      title="Eliminar bloque"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
+                    + Nueva actividad
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openBlockEditor(d.fecha, d.label)}
+                    className="sx-btn-ghost py-1.5 px-3 text-[10px]"
+                  >
+                    + Horario laboral
+                  </button>
+                  <select
+                    value={d.animo?.animo ?? ''}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        handleSetAnimo(d.fecha, e.target.value as keyof typeof ANIMO_META);
+                      }
+                    }}
+                    className="sx-input text-xs px-3 py-1.5 font-mono-tech"
+                  >
+                    <option value="">Ánimo...</option>
+                    {(Object.keys(ANIMO_META) as (keyof typeof ANIMO_META)[]).map((k) => (
+                      <option key={k} value={k}>
+                        Ánimo: {ANIMO_META[k].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            )}
 
-            {/* Tareas y hábitos del día */}
-            {d.tareas.length === 0 ? (
-              <div className="py-10 text-center space-y-3">
-                <p className="text-sm text-neutral-500">
-                  Todavía no hay actividades cargadas para este día.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActivityTab('nueva');
-                    setActivityModalDay({ fecha: d.fecha, label: d.label });
-                  }}
-                  className="sx-btn"
-                >
-                  Agregar actividad, tarea o hábito
-                </button>
-              </div>
-            ) : (
-              <div>
-                {d.tareas.map((t) => {
-                  const st = ESTADO_META[t.estado];
-                  return (
+              {d.bloquesLaborales.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {d.bloquesLaborales.map((b) => (
                     <div
-                      key={t.id}
-                      className="sx-row py-3.5 px-2 rounded-lg flex items-center justify-between gap-3"
+                      key={b.id}
+                      className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.05] font-mono-tech text-[11px] text-neutral-300"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className={`w-2.5 h-2.5 rounded-full ${st.dot} shrink-0`} />
-                        <span className="text-sm text-white truncate">{t.titulo}</span>
-                        <span className="font-mono-tech text-[11px] text-neutral-500 shrink-0">
-                          {t.horaInicio || '--:--'} · {formatDuration(t.duracionMinutos)}
-                        </span>
-                        {t.habitoId && (
-                          <span className="font-mono-tech text-[9px] uppercase px-2 py-0.5 rounded-full bg-white/[0.06] text-neutral-300">
-                            Hábito
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSetTaskStatus(t.id, 'completada', t.habitoId !== null)
-                          }
-                          title="Completada"
-                          className={`w-7 h-7 rounded-full text-xs transition ${
-                            t.estado === 'completada'
-                              ? 'bg-emerald-500 text-black font-bold'
-                              : 'bg-white/[0.05] text-emerald-400 hover:bg-emerald-500/20'
-                          }`}
-                        >
-                          ✓
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSetTaskStatus(t.id, 'a_medias', t.habitoId !== null)
-                          }
-                          title="A medias"
-                          className={`w-7 h-7 rounded-full text-xs transition ${
-                            t.estado === 'a_medias'
-                              ? 'bg-amber-500 text-black font-bold'
-                              : 'bg-white/[0.05] text-amber-400 hover:bg-amber-500/20'
-                          }`}
-                        >
-                          ~
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSetTaskStatus(t.id, 'incompleta', t.habitoId !== null)
-                          }
-                          title="Incompleta"
-                          className={`w-7 h-7 rounded-full text-xs transition ${
-                            t.estado === 'incompleta'
-                              ? 'bg-rose-500 text-black font-bold'
-                              : 'bg-white/[0.05] text-rose-400 hover:bg-rose-500/20'
-                          }`}
-                        >
-                          ✕
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingTask({ ...t })}
-                          title="Editar"
-                          className="w-7 h-7 rounded-full bg-white/[0.05] hover:bg-white hover:text-black text-neutral-300 flex items-center justify-center transition"
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingTask(t)}
-                          title="Eliminar"
-                          className="w-7 h-7 rounded-full bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white flex items-center justify-center transition"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
+                      <span className="text-white font-semibold">
+                        {b.horaInicio}–{b.horaFin}
+                      </span>
+                      <span className="text-white/25">·</span>
+                      <span>{b.descripcion}</span>
+                      <button
+                        type="button"
+                        onClick={() => openBlockEditor(d.fecha, d.label, b)}
+                        className="text-neutral-400 hover:text-white ml-1"
+                        title="Editar"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBlock(b.id)}
+                        className="text-neutral-500 hover:text-rose-400"
+                        title="Eliminar"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+                  ))}
+                </div>
+              )}
 
-      {/* Modal 3 pestañas: Crear nueva / Seleccionar Tareas / Incluir Hábitos */}
-      <ModalShell
-        open={!!activityModalDay}
-        title={`Agregar a ${activityModalDay?.label ?? ''}`}
-        onClose={() => setActivityModalDay(null)}
-        footer={
-          activityTab === 'nueva' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => setActivityModalDay(null)}
-                className="sx-btn-ghost"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleCreateActivity}
-                className="sx-btn-solid"
-              >
-                {saving ? 'Agregando...' : 'Agregar'}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setActivityModalDay(null)}
-              className="sx-btn-ghost"
-            >
-              Cerrar
-            </button>
-          )
-        }
-      >
-        <div className="flex bg-white/[0.05] p-1 rounded-full mb-3">
-          {(
-            [
-              ['nueva', '+ Nueva'],
-              ['tareas', 'Tareas'],
-              ['habitos', 'Hábitos'],
-            ] as const
-          ).map(([k, lbl]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setActivityTab(k)}
-              className={`flex-1 py-1.5 rounded-full text-xs font-medium transition ${
-                activityTab === k ? 'bg-white text-black' : 'text-neutral-400 hover:text-white'
-              }`}
-            >
-              {lbl}
-            </button>
+              {d.tareas.length === 0 ? (
+                <div className="py-10 text-center space-y-2 sx-surface">
+                  <p className="text-sm text-neutral-400">
+                    Jornada libre. Sumá Prioridades, Tareas o Hábitos desde el panel derecho.
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  {d.tareas.map((t) => {
+                    const st = ESTADO_META[t.estado];
+                    return (
+                      <div
+                        key={t.id}
+                        className="sx-row py-3.5 px-2 rounded-lg flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className={`w-2.5 h-2.5 rounded-full ${st.dot} shrink-0`} />
+                          <span className="text-sm text-white truncate">{t.titulo}</span>
+                          <span className="font-mono-tech text-[11px] text-neutral-500 shrink-0">
+                            {t.horaInicio || '--:--'} · {formatDuration(t.duracionMinutos)}
+                          </span>
+                          {t.habitoId && (
+                            <span className="font-mono-tech text-[9px] uppercase px-2 py-0.5 rounded-full bg-white/[0.06] text-neutral-300">
+                              Hábito
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSetTaskStatus(t.id, 'completada', t.habitoId !== null)
+                            }
+                            className={`w-7 h-7 rounded-full text-xs transition ${
+                              t.estado === 'completada'
+                                ? 'bg-emerald-500 text-black font-bold'
+                                : 'bg-white/[0.05] text-emerald-400 hover:bg-emerald-500/20'
+                            }`}
+                          >
+                            ✓
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSetTaskStatus(t.id, 'a_medias', t.habitoId !== null)
+                            }
+                            className={`w-7 h-7 rounded-full text-xs transition ${
+                              t.estado === 'a_medias'
+                                ? 'bg-amber-500 text-black font-bold'
+                                : 'bg-white/[0.05] text-amber-400 hover:bg-amber-500/20'
+                            }`}
+                          >
+                            ~
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSetTaskStatus(t.id, 'incompleta', t.habitoId !== null)
+                            }
+                            className={`w-7 h-7 rounded-full text-xs transition ${
+                              t.estado === 'incompleta'
+                                ? 'bg-rose-500 text-black font-bold'
+                                : 'bg-white/[0.05] text-rose-400 hover:bg-rose-500/20'
+                            }`}
+                          >
+                            ✕
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingTask({ ...t })}
+                            className="w-7 h-7 rounded-full bg-white/[0.05] hover:bg-white hover:text-black text-neutral-300 flex items-center justify-center transition"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingTask(t)}
+                            className="w-7 h-7 rounded-full bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white flex items-center justify-center transition"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           ))}
         </div>
 
-        {activityTab === 'nueva' && (
-          <div className="space-y-3">
+        {/* Columna derecha: Panel "Armar mi semana" con Prioridades, Tareas y Hábitos en 1 clic */}
+        <aside className="lg:col-span-4 sx-surface p-5 space-y-4 lg:sticky lg:top-20">
+          <div>
+            <div className="font-mono-tech text-[10px] uppercase tracking-[0.18em] text-neutral-500">
+              ARMAR MI SEMANA
+            </div>
+            <h3 className="font-display text-2xl uppercase font-semibold text-white mt-0.5">
+              Sumar al {formatDateAR(selectedDate)}
+            </h3>
+          </div>
+
+          <div className="flex bg-white/[0.05] p-1 rounded-full">
+            {(
+              [
+                ['prioridades', `Prioridades (${prioridadesActivas.length})`],
+                ['tareas', 'Tareas'],
+                ['habitos', 'Hábitos'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setDrawerTab(k)}
+                className={`flex-1 py-1.5 px-2 rounded-full text-[11px] font-medium transition ${
+                  drawerTab === k ? 'bg-white text-black font-semibold' : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {drawerTab === 'prioridades' && (
+            <div className="space-y-3">
+              <form onSubmit={handleQuickAddPrioridad} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={quickPrioTitle}
+                  onChange={(e) => setQuickPrioTitle(e.target.value)}
+                  placeholder="+ Nueva prioridad rápida..."
+                  className="sx-input flex-1 px-3 py-1.5 text-xs"
+                />
+                <select
+                  value={quickPrioNivel}
+                  onChange={(e) => setQuickPrioNivel(e.target.value as 'alta' | 'media' | 'baja')}
+                  className="sx-input px-2 py-1.5 text-[11px]"
+                >
+                  <option value="alta">Alta</option>
+                  <option value="media">Media</option>
+                  <option value="baja">Baja</option>
+                </select>
+                <button type="submit" className="sx-btn-solid py-1.5 px-3 text-[10px]">
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </form>
+
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {prioridadesActivas.length === 0 ? (
+                  <p className="text-xs text-neutral-500 py-4 text-center">
+                    No hay prioridades pendientes.
+                  </p>
+                ) : (
+                  prioridadesActivas.map((p) => (
+                    <div
+                      key={p.id}
+                      className="p-3 rounded-xl bg-white/[0.04] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              p.nivel === 'alta'
+                                ? 'bg-rose-400'
+                                : p.nivel === 'media'
+                                  ? 'bg-amber-400'
+                                  : 'bg-sky-400'
+                            }`}
+                          />
+                          <span className="text-xs font-medium text-white truncate">{p.titulo}</span>
+                        </div>
+                        {p.fechaObjetivo && (
+                          <div className="font-mono-tech text-[10px] text-neutral-500 mt-0.5 pl-3.5">
+                            Obj: {formatDateAR(p.fechaObjetivo)}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleAddPrioridadToDay(p)}
+                        className="sx-btn py-1 px-2.5 text-[10px] shrink-0"
+                      >
+                        + Día
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {drawerTab === 'tareas' && (
+            <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+              {tareasDisponibles
+                .filter((t) => !t.habitoId)
+                .map((t) => {
+                  const ya = idsEnDia.has(t.id);
+                  return (
+                    <div
+                      key={t.id}
+                      className="p-3 rounded-xl bg-white/[0.04] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-white truncate">{t.titulo}</div>
+                        <div className="font-mono-tech text-[10px] text-neutral-500">
+                          {formatDateAR(t.fecha)} · {t.horaInicio || '--:--'}
+                        </div>
+                      </div>
+                      {ya ? (
+                        <span className="font-mono-tech text-[10px] text-emerald-400 shrink-0">
+                          EN DÍA
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleAssignExistingTask(t.id)}
+                          className="sx-btn py-1 px-2.5 text-[10px] shrink-0"
+                        >
+                          + Día
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+
+          {drawerTab === 'habitos' && (
+            <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+              {habitosActivos.map((h) => {
+                const ya = habIdsEnDia.has(h.id);
+                return (
+                  <div
+                    key={h.id}
+                    className="p-3 rounded-xl bg-white/[0.04] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-white truncate">{h.nombre}</div>
+                      <div className="font-mono-tech text-[10px] text-neutral-500">
+                        {h.horaSugerida || '--:--'} · {formatDuration(h.duracionMinutos)}
+                      </div>
+                    </div>
+                    {ya ? (
+                      <span className="font-mono-tech text-[10px] text-emerald-400 shrink-0">
+                        INCLUIDO
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleIncludeHabit(h)}
+                        className="sx-btn py-1 px-2.5 text-[10px] shrink-0"
+                      >
+                        + Día
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* Modal Cargar Horarios PDF directo en esta semana */}
+      <ModalShell
+        open={pdfModalOpen}
+        title="Cargar horarios laborales (PDF)"
+        onClose={() => setPdfModalOpen(false)}
+        footer={
+          <button type="button" onClick={() => setPdfModalOpen(false)} className="sx-btn-ghost">
+            Cerrar
+          </button>
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-neutral-400">
+            Subí tu PDF de turnos para la semana del{' '}
+            <strong className="text-white">{formatDateAR(plan.semanaInicio)}</strong>. Gemini leerá tus días y horarios automáticamente.
+          </p>
+          <FormField label="Nombre / Alias a buscar en el PDF">
             <input
               type="text"
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="Actividad o tarea nueva..."
-              className="sx-input w-full px-3.5 py-2.5"
+              value={nombreBuscarPdf}
+              onChange={(e) => setNombreBuscarPdf(e.target.value)}
+              placeholder="Ej. ANGEL MARIANO MANCA"
+              className="sx-input w-full px-3.5 py-2.5 text-xs"
             />
-            <div className="grid grid-cols-2 gap-2.5">
-              <input
-                type="time"
-                value={newHora}
-                onChange={(e) => setNewHora(e.target.value)}
-                className="sx-input px-3 py-2 font-mono-tech"
-              />
-              <input
-                type="number"
-                value={newDur}
-                min={5}
-                step={5}
-                onChange={(e) => setNewDur(Number(e.target.value))}
-                className="sx-input px-3 py-2 font-mono-tech"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <select
-                value={newEsf}
-                onChange={(e) => setNewEsf(e.target.value as keyof typeof ESFUERZO_META)}
-                className="sx-input px-3 py-2"
-              >
-                <option value="mental">Mental</option>
-                <option value="fisico">Físico</option>
-                <option value="ligero">Ligero</option>
-                <option value="mixto">Mixto</option>
-              </select>
-              <select
-                value={newInt}
-                onChange={(e) => setNewInt(e.target.value as 'baja' | 'media' | 'alta')}
-                className="sx-input px-3 py-2"
-              >
-                <option value="baja">Baja (10m desc.)</option>
-                <option value="media">Media (15m desc.)</option>
-                <option value="alta">Alta (25–30m desc.)</option>
-              </select>
-            </div>
-          </div>
-        )}
-
-        {activityTab === 'tareas' && activityModalDay && (
-          <div className="space-y-2 max-h-60 overflow-y-auto">
-            {tareasDisponibles.filter((t) => !t.habitoId).map((t) => {
-              const ya = idsEnDia.has(t.id);
-              return (
-                <div
-                  key={t.id}
-                  className="p-3 rounded-xl bg-white/[0.04] flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-white font-medium truncate">{t.titulo}</div>
-                    <div className="font-mono-tech text-[10px] text-neutral-500">
-                      {formatDateAR(t.fecha)} · {t.horaInicio || '--:--'}
-                    </div>
-                  </div>
-                  {ya ? (
-                    <span className="text-emerald-400 text-[10px] font-mono-tech">EN DÍA</span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleAssignExistingTask(t.id, activityModalDay.fecha)}
-                      className="sx-btn py-1 px-3 text-[10px]"
-                    >
-                      Sumar
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {activityTab === 'habitos' && activityModalDay && (
-          <div className="space-y-2 max-h-60 overflow-y-auto">
-            {habitosActivos.map((h) => {
-              const ya = habIdsEnDia.has(h.id);
-              return (
-                <div
-                  key={h.id}
-                  className="p-3 rounded-xl bg-white/[0.04] flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-white font-medium truncate">{h.nombre}</div>
-                    <div className="font-mono-tech text-[10px] text-neutral-500">
-                      {h.horaSugerida || '--:--'} · {formatDuration(h.duracionMinutos)}
-                    </div>
-                  </div>
-                  {ya ? (
-                    <span className="text-emerald-400 text-[10px] font-mono-tech">INCLUIDO</span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleIncludeHabit(h, activityModalDay.fecha)}
-                      className="sx-btn py-1 px-3 text-[10px]"
-                    >
-                      Incluir
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+          </FormField>
+          <label className="sx-btn-solid w-full cursor-pointer py-3">
+            <Upload className="w-4 h-4" />
+            {uploadingPdf ? 'Leyendo PDF con Gemini...' : 'Seleccionar archivo PDF'}
+            <input
+              type="file"
+              accept="application/pdf,.pdf"
+              disabled={uploadingPdf}
+              onChange={handleUploadPdfDirect}
+              className="hidden"
+            />
+          </label>
+        </div>
       </ModalShell>
 
-      {/* Modal Bloque laboral CRUD */}
+      {/* Modal Nueva Actividad */}
+      <ModalShell
+        open={!!newActivityDay}
+        title={`Nueva actividad — ${newActivityDay?.label ?? ''}`}
+        onClose={() => setNewActivityDay(null)}
+        footer={
+          <>
+            <button type="button" onClick={() => setNewActivityDay(null)} className="sx-btn-ghost">
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleCreateActivity}
+              className="sx-btn-solid"
+            >
+              Agregar
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <input
+            type="text"
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+            placeholder="Actividad o tarea nueva..."
+            className="sx-input w-full px-3.5 py-2.5"
+          />
+          <div className="grid grid-cols-2 gap-2.5">
+            <input
+              type="time"
+              value={newHora}
+              onChange={(e) => setNewHora(e.target.value)}
+              className="sx-input px-3 py-2 font-mono-tech"
+            />
+            <input
+              type="number"
+              value={newDur}
+              min={5}
+              step={5}
+              onChange={(e) => setNewDur(Number(e.target.value))}
+              className="sx-input px-3 py-2 font-mono-tech"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <select
+              value={newEsf}
+              onChange={(e) => setNewEsf(e.target.value as keyof typeof ESFUERZO_META)}
+              className="sx-input px-3 py-2"
+            >
+              <option value="mental">Mental</option>
+              <option value="fisico">Físico</option>
+              <option value="ligero">Ligero</option>
+              <option value="mixto">Mixto</option>
+            </select>
+            <select
+              value={newInt}
+              onChange={(e) => setNewInt(e.target.value as 'baja' | 'media' | 'alta')}
+              className="sx-input px-3 py-2"
+            >
+              <option value="baja">Baja (10m desc.)</option>
+              <option value="media">Media (15m desc.)</option>
+              <option value="alta">Alta (25–30m desc.)</option>
+            </select>
+          </div>
+        </div>
+      </ModalShell>
+
+      {/* Modal Bloque laboral */}
       <ModalShell
         open={!!blockModal}
         title={blockModal?.editing ? 'Editar horario laboral' : 'Nuevo horario laboral'}
@@ -776,12 +964,7 @@ export function PlanificacionDetailClient({
             <button type="button" onClick={() => setBlockModal(null)} className="sx-btn-ghost">
               Cancelar
             </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleSaveBlock}
-              className="sx-btn-solid"
-            >
+            <button type="button" disabled={saving} onClick={handleSaveBlock} className="sx-btn-solid">
               Guardar
             </button>
           </>
@@ -793,7 +976,7 @@ export function PlanificacionDetailClient({
               type="text"
               value={blDesc}
               onChange={(e) => setBlDesc(e.target.value)}
-              placeholder="Ej. Turno Mañana — Oficina Central"
+              placeholder="Ej. Turno Mañana — Oficina"
               className="sx-input w-full px-3.5 py-2.5"
             />
           </FormField>

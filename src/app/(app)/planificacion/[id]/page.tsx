@@ -4,6 +4,7 @@ import { ApiError } from '@/lib/errors';
 import { requireSessionUser } from '@/lib/session';
 import { listarHabitosConMes } from '@/services/habitos.service';
 import { obtenerPlanificacionPorId } from '@/services/planificaciones.service';
+import { listarPrioridades } from '@/services/prioridades.service';
 import { listarTareas } from '@/services/tareas.service';
 
 export const dynamic = 'force-dynamic';
@@ -19,10 +20,11 @@ export default async function PlanificacionDetailPage({
   if (!Number.isInteger(numId) || numId <= 0) notFound();
 
   try {
-    const [plan, tareasRes, habitosRes] = await Promise.all([
+    const [plan, tareasRes, habitosRes, prioridadesList] = await Promise.all([
       obtenerPlanificacionPorId(user, numId),
       listarTareas(user, { page: 1, pageSize: 50 }),
       listarHabitosConMes(user),
+      listarPrioridades(user),
     ]);
 
     return (
@@ -30,6 +32,8 @@ export default async function PlanificacionDetailPage({
         initialPlan={plan}
         tareasDisponibles={tareasRes.data}
         habitosActivos={habitosRes.habitos}
+        prioridadesIniciales={prioridadesList}
+        aliasPdf={user.aliasPdf}
       />
     );
   } catch (err) {

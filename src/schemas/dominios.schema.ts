@@ -134,3 +134,24 @@ export const updateCitaSchema = z
     tematica: tematicaCitaSchema.optional(),
   })
   .strict();
+
+// Prioridades CRUD
+export const createPrioridadSchema = z.object({
+  titulo: z.string().trim().min(2, 'El título es obligatorio.').max(180),
+  descripcion: z.string().trim().max(800).optional().default(''),
+  nivel: z.enum(['alta', 'media', 'baja']).default('alta'),
+  fechaObjetivo: dateIsoSchema.nullable().optional(),
+  orden: z.coerce.number().int().min(0).optional(),
+});
+
+export const updatePrioridadSchema = z
+  .object({
+    titulo: z.string().trim().min(2).max(180).optional(),
+    descripcion: z.string().trim().max(800).optional(),
+    nivel: z.enum(['alta', 'media', 'baja']).optional(),
+    orden: z.coerce.number().int().min(0).optional(),
+    fechaObjetivo: dateIsoSchema.nullable().optional(),
+    estado: z.enum(['pendiente', 'en_progreso', 'completada']).optional(),
+    activo: z.boolean().optional(),
+  })
+  .strict();

@@ -77,6 +77,7 @@ export function AppShell({
   const navItems = [
     { href: '/', label: 'Inicio', match: (r: string) => r === '/' },
     { href: '/planificacion', label: 'Planificación', match: (r: string) => r.startsWith('/planificacion') },
+    { href: '/prioridades', label: 'Prioridades', match: (r: string) => r.startsWith('/prioridades') },
     { href: '/tareas', label: 'Tareas', match: (r: string) => r.startsWith('/tareas') },
     { href: '/habitos', label: 'Hábitos', match: (r: string) => r.startsWith('/habitos') },
     { href: '/calendario', label: 'Calendario', match: (r: string) => r.startsWith('/calendario') },

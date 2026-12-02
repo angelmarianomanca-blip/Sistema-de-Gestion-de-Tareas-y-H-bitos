@@ -8,6 +8,7 @@ import {
   fechasImportantes,
   habitos,
   planificacionesSemanales,
+  prioridades,
   tareas,
   usuarios,
 } from './schema';
@@ -25,6 +26,7 @@ import {
   aceptarPlanificacion,
   crearPlanificacion,
 } from '@/services/planificaciones.service';
+import { crearPrioridad } from '@/services/prioridades.service';
 import { cambiarEstadoTarea, crearTarea } from '@/services/tareas.service';
 
 // 60 citas bíblicas reales en español (10 por cada una de las 6 temáticas: RF-IN1)
@@ -458,6 +460,25 @@ export async function seedDatabase() {
   }
 
   await generarNotificacionesAnticipadas(adminUser.id);
+
+  // 7. Sembrar prioridades iniciales del admin
+  const existingPrioridades = await db
+    .select({ id: prioridades.id })
+    .from(prioridades)
+    .where(eq(prioridades.usuarioId, adminUser.id));
+
+  if (existingPrioridades.length === 0) {
+    const priosSeed = [
+      { titulo: 'Cerrar presentación trimestral sin solapamientos', descripcion: 'Terminar diapositivas y validar métricas con dirección.', nivel: 'alta' as const, fechaObjetivo: addDaysIso(hoy, 2) },
+      { titulo: 'Organizar horarios laborales de la semana próxima', descripcion: 'Subir PDF de turnos y dejar bloqueados los descansos.', nivel: 'alta' as const, fechaObjetivo: addDaysIso(hoy, 3) },
+      { titulo: 'Tramitar renovación de Licencia de Conducir', descripcion: 'Sacar turno online y reunir libre deuda.', nivel: 'media' as const, fechaObjetivo: addDaysIso(hoy, 15) },
+      { titulo: 'Mantener constancia en gimnasio 4x semana', descripcion: 'No perder ritmo durante cierre de mes.', nivel: 'media' as const, fechaObjetivo: addDaysIso(hoy, 7) },
+      { titulo: 'Ordenar archivos y comprobantes del mes', descripcion: 'Carpeta digital de facturas y recibos.', nivel: 'baja' as const, fechaObjetivo: addDaysIso(hoy, 10) },
+    ];
+    for (const p of priosSeed) {
+      await crearPrioridad(adminUser, p);
+    }
+  }
 
   // Datos básicos de prueba para el usuario estándar (Pablo Ruiz) para validar aislamiento
   const pabloUser = mapUsuarioToPublic(userRow);

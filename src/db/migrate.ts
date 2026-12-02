@@ -169,6 +169,20 @@ export async function runMigrations() {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_citas_favoritas_usuario_cita ON citas_favoritas(usuario_id, cita_id);`,
+    `CREATE TABLE IF NOT EXISTS prioridades (
+      id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+      usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+      titulo TEXT NOT NULL,
+      descripcion TEXT NOT NULL DEFAULT '',
+      nivel TEXT NOT NULL DEFAULT 'alta',
+      orden INTEGER NOT NULL DEFAULT 0,
+      fecha_objetivo TEXT,
+      estado TEXT NOT NULL DEFAULT 'pendiente',
+      activo INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );`,
+    `CREATE INDEX IF NOT EXISTS idx_prioridades_usuario_estado ON prioridades(usuario_id, estado);`,
   ];
 
   for (const sqlStmt of statements) {

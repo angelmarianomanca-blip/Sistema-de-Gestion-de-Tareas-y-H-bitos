@@ -47,9 +47,16 @@ export async function importarPdfLaboralConGemini(
     archivoNombre: string;
     semanaInicioOpcional?: string | null;
     nombreBuscarOpcional?: string | null;
+    permitirActualizarAceptada?: boolean;
   }
 ) {
-  const { archivoBuffer, archivoNombre, semanaInicioOpcional, nombreBuscarOpcional } = params;
+  const {
+    archivoBuffer,
+    archivoNombre,
+    semanaInicioOpcional,
+    nombreBuscarOpcional,
+    permitirActualizarAceptada = false,
+  } = params;
 
   if (!archivoBuffer || archivoBuffer.length === 0) {
     throw new ApiError(400, 'PDF_INVALIDO', 'Debés adjuntar un archivo PDF.');
@@ -204,7 +211,7 @@ export async function importarPdfLaboralConGemini(
     )
     .limit(1);
 
-  if (existing && existing.estado === 'aceptada') {
+  if (existing && existing.estado === 'aceptada' && !permitirActualizarAceptada) {
     throw new ApiError(
       409,
       'SEMANA_DUPLICADA',

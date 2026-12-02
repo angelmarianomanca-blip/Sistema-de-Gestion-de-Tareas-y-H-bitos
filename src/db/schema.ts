@@ -358,6 +358,37 @@ export const citasFavoritas = sqliteTable(
   ]
 );
 
+// 12. PRIORIDADES (Lista de prioridades personal integrada a Planificación)
+export const prioridades = sqliteTable(
+  'prioridades',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    usuarioId: integer('usuario_id')
+      .notNull()
+      .references(() => usuarios.id, { onDelete: 'cascade' }),
+    titulo: text('titulo').notNull(),
+    descripcion: text('descripcion').notNull().default(''),
+    nivel: text('nivel', { enum: ['alta', 'media', 'baja'] })
+      .notNull()
+      .default('alta'),
+    orden: integer('orden').notNull().default(0),
+    fechaObjetivo: text('fecha_objetivo'), // AAAA-MM-DD nullable
+    estado: text('estado', { enum: ['pendiente', 'en_progreso', 'completada'] })
+      .notNull()
+      .default('pendiente'),
+    activo: integer('activo', { mode: 'boolean' }).notNull().default(true),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+  },
+  (table) => [
+    index('idx_prioridades_usuario_estado').on(table.usuarioId, table.estado),
+  ]
+);
+
 // RELACIONES DRIZZLE
 export const usuariosRelations = relations(usuarios, ({ many }) => ({
   planificaciones: many(planificacionesSemanales),
