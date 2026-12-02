@@ -333,7 +333,9 @@ export function DashboardClient({ initialData }: TableroProps) {
             </div>
           ) : (
             <div>
-              {data.hoy.tareas.map((t) => {
+              {[...data.hoy.tareas]
+                .sort((a, b) => (a.horaInicio || '99:99').localeCompare(b.horaInicio || '99:99'))
+                .map((t) => {
                 const meta = ESTADO_META[t.estado];
                 const esf = ESFUERZO_META[t.tipoEsfuerzo];
                 return (

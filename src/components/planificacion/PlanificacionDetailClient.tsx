@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { AlertTriangle, Check, FileDown, FileUp, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
+import { AlertTriangle, Briefcase, Check, Clock, FileDown, FileUp, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   ConfirmDialog,
@@ -549,125 +549,181 @@ export function PlanificacionDetailClient({
                 </div>
               </div>
 
-              {d.bloquesLaborales.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {d.bloquesLaborales.map((b) => (
-                    <div
-                      key={b.id}
-                      className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.05] font-mono-tech text-[11px] text-neutral-300"
-                    >
-                      <span className="text-white font-semibold">
-                        {b.horaInicio}–{b.horaFin}
-                      </span>
-                      <span className="text-white/25">·</span>
-                      <span>{b.descripcion}</span>
-                      <button
-                        type="button"
-                        onClick={() => openBlockEditor(d.fecha, d.label, b)}
-                        className="text-neutral-400 hover:text-white ml-1"
-                        title="Editar"
-                      >
-                        <Pencil className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBlock(b.id)}
-                        className="text-neutral-500 hover:text-rose-400"
-                        title="Eliminar"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {d.tareas.length === 0 ? (
+              {d.bloquesLaborales.length === 0 && d.tareas.length === 0 ? (
                 <div className="py-10 text-center space-y-2 sx-surface">
                   <p className="text-sm text-neutral-400">
                     Jornada libre. Sumá Prioridades, Tareas o Hábitos desde el panel derecho.
                   </p>
                 </div>
               ) : (
-                <div>
-                  {d.tareas.map((t) => {
-                    const st = ESTADO_META[t.estado];
-                    return (
-                      <div
-                        key={t.id}
-                        className="sx-row py-3.5 px-2 rounded-lg flex items-center justify-between gap-3"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className={`w-2.5 h-2.5 rounded-full ${st.dot} shrink-0`} />
-                          <span className="text-sm text-white truncate">{t.titulo}</span>
-                          <span className="font-mono-tech text-[11px] text-neutral-500 shrink-0">
-                            {t.horaInicio || '--:--'} · {formatDuration(t.duracionMinutos)}
-                          </span>
-                          {t.habitoId && (
-                            <span className="font-mono-tech text-[9px] uppercase px-2 py-0.5 rounded-full bg-white/[0.06] text-neutral-300">
-                              Hábito
-                            </span>
-                          )}
-                        </div>
+                <div className="relative space-y-2.5">
+                  {(() => {
+                    // Línea de tiempo cronológica unificada: tareas + bloques laborales ordenados por hora (00:00 → 23:59)
+                    type TimelineEntry =
+                      | { kind: 'bloque'; sortKey: string; item: BloqueItem }
+                      | { kind: 'tarea'; sortKey: string; item: TareaItem };
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSetTaskStatus(t.id, 'completada', t.habitoId !== null)
-                            }
-                            className={`w-7 h-7 rounded-full text-xs transition ${
-                              t.estado === 'completada'
-                                ? 'bg-emerald-500 text-black font-bold'
-                                : 'bg-white/[0.05] text-emerald-400 hover:bg-emerald-500/20'
-                            }`}
+                    const entries: TimelineEntry[] = [
+                      ...d.bloquesLaborales.map((b) => ({
+                        kind: 'bloque' as const,
+                        sortKey: b.horaInicio || '99:99',
+                        item: b,
+                      })),
+                      ...d.tareas.map((t) => ({
+                        kind: 'tarea' as const,
+                        sortKey: t.horaInicio || '99:99',
+                        item: t,
+                      })),
+                    ].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+                    return entries.map((entry) => {
+                      if (entry.kind === 'bloque') {
+                        const b = entry.item;
+                        return (
+                          <div
+                            key={`bloque-${b.id}`}
+                            className="rounded-2xl border border-sky-400/40 bg-gradient-to-r from-sky-500/18 via-sky-500/10 to-transparent px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 relative overflow-hidden"
                           >
-                            ✓
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSetTaskStatus(t.id, 'a_medias', t.habitoId !== null)
-                            }
-                            className={`w-7 h-7 rounded-full text-xs transition ${
-                              t.estado === 'a_medias'
-                                ? 'bg-amber-500 text-black font-bold'
-                                : 'bg-white/[0.05] text-amber-400 hover:bg-amber-500/20'
-                            }`}
-                          >
-                            ~
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSetTaskStatus(t.id, 'incompleta', t.habitoId !== null)
-                            }
-                            className={`w-7 h-7 rounded-full text-xs transition ${
-                              t.estado === 'incompleta'
-                                ? 'bg-rose-500 text-black font-bold'
-                                : 'bg-white/[0.05] text-rose-400 hover:bg-rose-500/20'
-                            }`}
-                          >
-                            ✕
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingTask({ ...t })}
-                            className="w-7 h-7 rounded-full bg-white/[0.05] hover:bg-white hover:text-black text-neutral-300 flex items-center justify-center transition"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingTask(t)}
-                            className="w-7 h-7 rounded-full bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white flex items-center justify-center transition"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
+                            <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-sky-400" />
+                            <div className="flex items-start sm:items-center gap-3.5 pl-2 min-w-0">
+                              <div className="w-9 h-9 rounded-xl bg-sky-400/20 text-sky-300 flex items-center justify-center shrink-0">
+                                <Briefcase className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono-tech text-[10px] uppercase tracking-[0.16em] px-2 py-0.5 rounded-full bg-sky-400/20 text-sky-300 font-semibold">
+                                    Horario Laboral
+                                  </span>
+                                  <span className="font-mono-tech text-sm font-bold text-white flex items-center gap-1">
+                                    <Clock className="w-3.5 h-3.5 text-sky-300" />
+                                    {b.horaInicio} – {b.horaFin}
+                                  </span>
+                                </div>
+                                <div className="text-sm font-medium text-sky-100 mt-1">
+                                  {b.descripcion}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                              <button
+                                type="button"
+                                onClick={() => openBlockEditor(d.fecha, d.label, b)}
+                                className="w-7 h-7 rounded-full bg-sky-400/15 hover:bg-sky-400 hover:text-black text-sky-200 flex items-center justify-center transition"
+                                title="Editar horario laboral"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBlock(b.id)}
+                                className="w-7 h-7 rounded-full bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white flex items-center justify-center transition"
+                                title="Eliminar horario laboral"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const t = entry.item;
+                      const st = ESTADO_META[t.estado];
+                      return (
+                        <div
+                          key={`tarea-${t.id}`}
+                          className="sx-row py-3.5 px-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            <div className="flex flex-col items-center shrink-0 w-12 pt-0.5">
+                              <span className="font-mono-tech text-xs font-semibold text-white">
+                                {t.horaInicio || '--:--'}
+                              </span>
+                              <span className="font-mono-tech text-[10px] text-neutral-500">
+                                {formatDuration(t.duracionMinutos)}
+                              </span>
+                            </div>
+
+                            <span className={`w-2.5 h-2.5 rounded-full ${st.dot} shrink-0 mt-1.5`} />
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`text-sm font-medium leading-snug ${
+                                    t.estado === 'completada'
+                                      ? 'line-through text-neutral-500'
+                                      : 'text-white'
+                                  }`}
+                                >
+                                  {t.titulo}
+                                </span>
+                                {t.habitoId && (
+                                  <span className="font-mono-tech text-[9px] uppercase px-2 py-0.5 rounded-full bg-white/[0.07] text-neutral-300">
+                                    Hábito
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSetTaskStatus(t.id, 'completada', t.habitoId !== null)
+                              }
+                              className={`w-7 h-7 rounded-full text-xs transition ${
+                                t.estado === 'completada'
+                                  ? 'bg-emerald-500 text-black font-bold'
+                                  : 'bg-white/[0.05] text-emerald-400 hover:bg-emerald-500/20'
+                              }`}
+                            >
+                              ✓
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSetTaskStatus(t.id, 'a_medias', t.habitoId !== null)
+                              }
+                              className={`w-7 h-7 rounded-full text-xs transition ${
+                                t.estado === 'a_medias'
+                                  ? 'bg-amber-500 text-black font-bold'
+                                  : 'bg-white/[0.05] text-amber-400 hover:bg-amber-500/20'
+                              }`}
+                            >
+                              ~
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSetTaskStatus(t.id, 'incompleta', t.habitoId !== null)
+                              }
+                              className={`w-7 h-7 rounded-full text-xs transition ${
+                                t.estado === 'incompleta'
+                                  ? 'bg-rose-500 text-black font-bold'
+                                  : 'bg-white/[0.05] text-rose-400 hover:bg-rose-500/20'
+                              }`}
+                            >
+                              ✕
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingTask({ ...t })}
+                              className="w-7 h-7 rounded-full bg-white/[0.05] hover:bg-white hover:text-black text-neutral-300 flex items-center justify-center transition"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingTask(t)}
+                              className="w-7 h-7 rounded-full bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white flex items-center justify-center transition"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    });
+                  })()}
                 </div>
               )}
             </div>
