@@ -2,7 +2,7 @@ import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { eq, and } from 'drizzle-orm';
-import { db, resetDbSingleton } from '@/db';
+import { db, getRawClient, resetDbSingleton } from '@/db';
 import { runMigrations } from '@/db/migrate';
 import { seedDatabase } from '@/db/seed';
 import { registrosHabitos, tareas, usuarios } from '@/db/schema';
@@ -24,6 +24,7 @@ import {
 import {
   aceptarPlanificacion,
   crearPlanificacion,
+  eliminarPlanificacion,
   obtenerPlanificacionPorId,
 } from '@/services/planificaciones.service';
 import { detectarMimeArchivoHorario } from '@/services/gemini-pdf.service';
@@ -78,6 +79,11 @@ describe('SIGTH — Suite de Verificación de Servicios y Reglas de Negocio', ()
   }, 30000);
 
   afterAll(() => {
+    try {
+      getRawClient().close();
+    } catch {
+      // ignore close errors
+    }
     if (fs.existsSync(TEST_DB_PATH)) {
       try {
         fs.unlinkSync(TEST_DB_PATH);
@@ -256,6 +262,23 @@ describe('SIGTH — Suite de Verificación de Servicios y Reglas de Negocio', ()
 
     const animos = await listarAnimo(adminUser, '2027-02-01', '2027-02-07');
     expect(animos).toHaveLength(1);
+
+    // También debe permitir eliminar una semana que tiene bloques, tareas y ánimo vinculados
+    await crearTarea(adminUser, {
+      titulo: 'Tarea vinculada a semana eliminable',
+      fecha: '2027-02-01',
+      horaInicio: '18:00',
+      duracionMinutos: 30,
+      tipoEsfuerzo: 'ligero',
+      intensidad: 'baja',
+      planificacionId: plan.id,
+    });
+    const delRes = await eliminarPlanificacion(adminUser, plan.id);
+    expect(delRes.eliminada).toBe(true);
+    await expect(obtenerPlanificacionPorId(adminUser, plan.id)).rejects.toMatchObject({
+      status: 404,
+      code: 'NO_ENCONTRADO',
+    });
   });
 
   // (e) Alertas exactas a 30 días idempotentes (RF-CA3, Regla 6)

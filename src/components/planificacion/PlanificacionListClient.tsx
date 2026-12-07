@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { FileUp, Plus } from 'lucide-react';
@@ -45,6 +45,10 @@ export function PlanificacionListClient({
   const router = useRouter();
   const [grupos, setGrupos] = useState(initialGrupos);
   const [createOpen, setCreateOpen] = useState(false);
+
+  useEffect(() => {
+    setGrupos(initialGrupos);
+  }, [initialGrupos]);
   const [editing, setEditing] = useState<PlanResumen | null>(null);
   const [deleting, setDeleting] = useState<PlanResumen | null>(null);
   const [saving, setSaving] = useState(false);
@@ -110,9 +114,12 @@ export function PlanificacionListClient({
         body: JSON.stringify({ observaciones, estado }),
       });
       if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
         setGrupos(prevGrupos);
-        toast.error('Error al actualizar planificación');
+        toast.error(err?.error?.message || 'Error al actualizar planificación');
+        return;
       }
+      router.refresh();
     } catch {
       setGrupos(prevGrupos);
       toast.error('Error de conexión');
@@ -132,19 +139,22 @@ export function PlanificacionListClient({
         }))
         .filter((g) => g.semanas.length > 0)
     );
-    toast.success('Planificación eliminada');
 
     try {
       const res = await fetch(`/api/planificaciones/${target.id}`, {
         method: 'DELETE',
       });
-      if (!res.ok) {
+      if (!res.ok && res.status !== 404) {
+        const err = await res.json().catch(() => ({}));
         setGrupos(prevGrupos);
-        toast.error('No se pudo eliminar');
+        toast.error(err?.error?.message || 'No se pudo eliminar la semana.');
+        return;
       }
+      toast.success('Planificación eliminada');
+      router.refresh();
     } catch {
       setGrupos(prevGrupos);
-      toast.error('Error de conexión');
+      toast.error('Error de conexión al eliminar.');
     }
   };
 

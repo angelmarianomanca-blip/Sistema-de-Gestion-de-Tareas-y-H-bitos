@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   ArrowRight,
@@ -40,7 +41,12 @@ export function ReflexionesClient({
 }: {
   initialReflexiones: ReflexionDTO[];
 }) {
+  const router = useRouter();
   const [items, setItems] = useState<ReflexionDTO[]>(initialReflexiones);
+
+  useEffect(() => {
+    setItems(initialReflexiones);
+  }, [initialReflexiones]);
   const [selectedFecha, setSelectedFecha] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
@@ -154,6 +160,7 @@ export function ReflexionesClient({
         toast.success(`Reflexión guardada en ${formatDateAR(saved.fecha)}`);
       }
       setFormOpen(false);
+      router.refresh();
     } finally {
       setSaving(false);
     }
@@ -176,12 +183,13 @@ export function ReflexionesClient({
 
     try {
       const res = await fetch(`/api/reflexiones/${target.id}`, { method: 'DELETE' });
-      if (!res.ok) {
+      if (!res.ok && res.status !== 404) {
         setItems(prevItems);
         toast.error('No se pudo eliminar la reflexión.');
         return;
       }
       toast.success('Reflexión eliminada');
+      router.refresh();
     } catch {
       setItems(prevItems);
       toast.error('Error de conexión.');

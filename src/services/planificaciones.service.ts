@@ -409,7 +409,7 @@ export async function aceptarPlanificacion(
 }
 
 /**
- * CRUD completo: Eliminación de planificación semanal (cascade borra bloques asociados).
+ * CRUD completo: Eliminación segura de planificación semanal (desvincula tareas/ánimo y borra bloques asociados).
  */
 export async function eliminarPlanificacion(
   usuarioActual: SessionUser,
@@ -430,9 +430,22 @@ export async function eliminarPlanificacion(
     throw new ApiError(404, 'NO_ENCONTRADO', 'Planificación no encontrada.');
   }
 
-  await db
-    .delete(planificacionesSemanales)
-    .where(eq(planificacionesSemanales.id, planificacionId));
+  await db.transaction(async (tx) => {
+    await tx
+      .update(tareas)
+      .set({ planificacionId: null })
+      .where(eq(tareas.planificacionId, planificacionId));
+    await tx
+      .update(registrosAnimo)
+      .set({ planificacionId: null })
+      .where(eq(registrosAnimo.planificacionId, planificacionId));
+    await tx
+      .delete(bloquesLaborales)
+      .where(eq(bloquesLaborales.planificacionId, planificacionId));
+    await tx
+      .delete(planificacionesSemanales)
+      .where(eq(planificacionesSemanales.id, planificacionId));
+  });
 
   return { eliminada: true, id: planificacionId };
 }
