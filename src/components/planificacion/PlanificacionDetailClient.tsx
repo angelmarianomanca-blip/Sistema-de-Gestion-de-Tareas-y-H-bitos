@@ -1,7 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Briefcase, Check, Clock, FileDown, FileUp, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -45,6 +44,13 @@ interface DiaDetalle {
   animo: { animo: keyof typeof ANIMO_META; nota: string | null } | null;
 }
 
+interface SolapamientoItem {
+  id: string;
+  fecha: string;
+  tipo: string;
+  mensaje: string;
+}
+
 interface PlanDetalle {
   id: number;
   semanaInicio: string;
@@ -53,7 +59,7 @@ interface PlanDetalle {
   observaciones: string | null;
   horasLaborales: number;
   cumplimientoPct: number;
-  solapamientos: { fecha: string; tipo: string; mensaje: string }[];
+  solapamientos: SolapamientoItem[];
   dias: DiaDetalle[];
 }
 
@@ -64,6 +70,29 @@ interface HabitoSimple {
   duracionMinutos: number;
   tipoEsfuerzo: keyof typeof ESFUERZO_META;
   intensidad: 'baja' | 'media' | 'alta';
+}
+
+const DISMISSED_WARNINGS_KEY = 'sigth-dismissed-warnings';
+
+function calcCumplimiento(dias: DiaDetalle[]): number {
+  const all = dias.flatMap((d) => d.tareas);
+  if (all.length === 0) return 0;
+  const puntos = all.reduce(
+    (acc, t) => acc + (t.estado === 'completada' ? 1 : t.estado === 'a_medias' ? 0.5 : 0),
+    0
+  );
+  return Math.round((puntos / all.length) * 100);
+}
+
+function calcHorasLaborales(dias: DiaDetalle[]): number {
+  const toMin = (hhmm: string) => {
+    const [h, m] = hhmm.split(':').map(Number);
+    return (h || 0) * 60 + (m || 0);
+  };
+  const totalMin = dias
+    .flatMap((d) => d.bloquesLaborales)
+    .reduce((acc, b) => acc + Math.max(0, toMin(b.horaFin) - toMin(b.horaInicio)), 0);
+  return Math.round((totalMin / 60) * 10) / 10;
 }
 
 export function PlanificacionDetailClient({
@@ -79,20 +108,54 @@ export function PlanificacionDetailClient({
   prioridadesIniciales: PrioridadItem[];
   aliasPdf: string[];
 }) {
-  const router = useRouter();
   const [plan, setPlan] = useState(initialPlan);
   const [prioridades, setPrioridades] = useState(prioridadesIniciales);
+  const [tareasList, setTareasList] = useState(tareasDisponibles);
   const [selectedDate, setSelectedDate] = useState(
     initialPlan.dias[0]?.fecha ?? initialPlan.semanaInicio
   );
   const [showAllDays, setShowAllDays] = useState(false);
+
+  // Advertencias ignoradas (persistidas en localStorage)
+  const [dismissedWarnings, setDismissedWarnings] = useState<string[]>([]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(DISMISSED_WARNINGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setDismissedWarnings(parsed);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const persistDismissed = (next: string[]) => {
+    setDismissedWarnings(next);
+    try {
+      localStorage.setItem(DISMISSED_WARNINGS_KEY, JSON.stringify(next.slice(-300)));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const dismissWarning = (warningId: string) => {
+    if (dismissedWarnings.includes(warningId)) return;
+    persistDismissed([...dismissedWarnings, warningId]);
+  };
+
+  const dismissManyWarnings = (ids: string[]) => {
+    const merged = Array.from(new Set([...dismissedWarnings, ...ids]));
+    persistDismissed(merged);
+  };
 
   // Panel lateral "Armar mi semana" (Prioridades / Tareas / Hábitos siempre visibles)
   const [drawerTab, setDrawerTab] = useState<'prioridades' | 'tareas' | 'habitos'>('prioridades');
   const [quickPrioTitle, setQuickPrioTitle] = useState('');
   const [quickPrioNivel, setQuickPrioNivel] = useState<'alta' | 'media' | 'baja'>('alta');
 
-  // Modal subir PDF laboral directo en la semana
+  // Modal subir PDF o Foto laboral directo en la semana
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [nombreBuscarPdf, setNombreBuscarPdf] = useState(aliasPdf.join(', '));
   const [uploadingPdf, setUploadingPdf] = useState(false);
@@ -116,17 +179,9 @@ export function PlanificacionDetailClient({
   const [deletingTask, setDeletingTask] = useState<TareaItem | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const reloadAll = async () => {
-    const [pRes, prRes] = await Promise.all([
-      fetch(`/api/planificaciones/${plan.id}`),
-      fetch('/api/prioridades'),
-    ]);
+  const reloadPlanOnly = async () => {
+    const pRes = await fetch(`/api/planificaciones/${plan.id}`);
     if (pRes.ok) setPlan(await pRes.json());
-    if (prRes.ok) {
-      const json = await prRes.json();
-      setPrioridades(json.data || []);
-    }
-    router.refresh();
   };
 
   const activeDayObj = plan.dias.find((d) => d.fecha === selectedDate) ?? plan.dias[0];
@@ -135,38 +190,83 @@ export function PlanificacionDetailClient({
     activeDayObj?.tareas.map((t) => t.habitoId).filter((v): v is number => v !== null) ?? []
   );
 
+  // Optimistic UI: cambio de estado instantáneo
   const handleSetTaskStatus = async (
     taskId: number,
     estado: keyof typeof ESTADO_META,
     isHabit: boolean
   ) => {
-    const res = await fetch(`/api/tareas/${taskId}/estado`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ estado }),
+    const prevPlan = plan;
+    setPlan((curr) => {
+      const nextDias = curr.dias.map((d) => ({
+        ...d,
+        tareas: d.tareas.map((t) => (t.id === taskId ? { ...t, estado } : t)),
+      }));
+      return { ...curr, dias: nextDias, cumplimientoPct: calcCumplimiento(nextDias) };
     });
-    if (!res.ok) {
-      toast.error('Error al cambiar estado');
-      return;
-    }
     toast.success(
       isHabit
-        ? `Sincronizado Tareas ↔ Hábitos → ${ESTADO_META[estado].label}`
+        ? `Sincronizado con Hábitos → ${ESTADO_META[estado].label}`
         : `Estado → ${ESTADO_META[estado].label}`
     );
-    await reloadAll();
+
+    try {
+      const res = await fetch(`/api/tareas/${taskId}/estado`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ estado }),
+      });
+      if (!res.ok) {
+        setPlan(prevPlan);
+        toast.error('No se pudo guardar el estado.');
+      }
+    } catch {
+      setPlan(prevPlan);
+      toast.error('Error de conexión al guardar estado.');
+    }
   };
 
+  // Optimistic UI: registro de ánimo instantáneo
   const handleSetAnimo = async (fecha: string, animo: keyof typeof ANIMO_META) => {
-    const res = await fetch('/api/animo', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fecha, animo, planificacionId: plan.id }),
-    });
-    if (res.ok) {
-      toast.success(`Ánimo registrado: ${ANIMO_META[animo].label}`);
-      await reloadAll();
+    const prevPlan = plan;
+    setPlan((curr) => ({
+      ...curr,
+      dias: curr.dias.map((d) =>
+        d.fecha === fecha ? { ...d, animo: { animo, nota: d.animo?.nota ?? null } } : d
+      ),
+    }));
+    toast.success(`Ánimo registrado: ${ANIMO_META[animo].label}`);
+
+    try {
+      const res = await fetch('/api/animo', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fecha, animo, planificacionId: plan.id }),
+      });
+      if (!res.ok) {
+        setPlan(prevPlan);
+        toast.error('No se pudo guardar el estado de ánimo.');
+      }
+    } catch {
+      setPlan(prevPlan);
+      toast.error('Error de conexión al guardar ánimo.');
     }
+  };
+
+  const addTaskIntoPlanState = (created: TareaItem) => {
+    setPlan((curr) => {
+      const nextDias = curr.dias.map((d) =>
+        d.fecha === created.fecha
+          ? {
+              ...d,
+              tareas: [...d.tareas.filter((x) => x.id !== created.id), created].sort((a, b) =>
+                (a.horaInicio || '99:99').localeCompare(b.horaInicio || '99:99')
+              ),
+            }
+          : d
+      );
+      return { ...curr, dias: nextDias, cumplimientoPct: calcCumplimiento(nextDias) };
+    });
   };
 
   const handleCreateActivity = async () => {
@@ -190,15 +290,18 @@ export function PlanificacionDetailClient({
           planificacionId: plan.id,
         }),
       });
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        toast.error(err?.error?.message || 'Error al crear actividad');
+        toast.error(json?.error?.message || 'Error al crear actividad');
         return;
+      }
+      if (json.tarea) {
+        addTaskIntoPlanState(json.tarea as TareaItem);
+        setTareasList((prev) => [json.tarea as TareaItem, ...prev]);
       }
       toast.success('Actividad agregada a la jornada');
       setNewTitle('');
       setNewActivityDay(null);
-      await reloadAll();
     } finally {
       setSaving(false);
     }
@@ -207,57 +310,104 @@ export function PlanificacionDetailClient({
   const handleQuickAddPrioridad = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickPrioTitle.trim()) return;
+    const titleToAdd = quickPrioTitle.trim();
+    setQuickPrioTitle('');
     const res = await fetch('/api/prioridades', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        titulo: quickPrioTitle.trim(),
+        titulo: titleToAdd,
         nivel: quickPrioNivel,
         fechaObjetivo: selectedDate,
       }),
     });
     if (res.ok) {
-      setQuickPrioTitle('');
+      const created = (await res.json()) as PrioridadItem;
+      setPrioridades((prev) => [created, ...prev]);
       toast.success('Prioridad agregada');
-      await reloadAll();
+    } else {
+      toast.error('No se pudo agregar la prioridad.');
     }
   };
 
   const handleAddPrioridadToDay = async (p: PrioridadItem) => {
-    const res = await fetch('/api/tareas', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        titulo: p.titulo,
-        descripcion: p.descripcion || 'Agendada desde Lista de Prioridades.',
-        fecha: selectedDate,
-        horaInicio: '10:00',
-        duracionMinutos: 45,
-        tipoEsfuerzo: 'mental',
-        intensidad: p.nivel === 'alta' ? 'alta' : p.nivel === 'media' ? 'media' : 'baja',
-        planificacionId: plan.id,
+    // Actualizar estado local de prioridad al instante
+    setPrioridades((prev) =>
+      prev.map((item) => (item.id === p.id ? { ...item, estado: 'en_progreso' } : item))
+    );
+
+    const [taskRes] = await Promise.all([
+      fetch('/api/tareas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          titulo: p.titulo,
+          descripcion: p.descripcion || 'Agendada desde Lista de Prioridades.',
+          fecha: selectedDate,
+          horaInicio: '10:00',
+          duracionMinutos: 45,
+          tipoEsfuerzo: 'mental',
+          intensidad: p.nivel === 'alta' ? 'alta' : p.nivel === 'media' ? 'media' : 'baja',
+          planificacionId: plan.id,
+        }),
       }),
-    });
-    if (res.ok) {
-      await fetch(`/api/prioridades/${p.id}`, {
+      fetch(`/api/prioridades/${p.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ estado: 'en_progreso' }),
-      });
+      }),
+    ]);
+
+    if (taskRes.ok) {
+      const json = await taskRes.json().catch(() => ({}));
+      if (json.tarea) {
+        addTaskIntoPlanState(json.tarea as TareaItem);
+      }
       toast.success(`Prioridad «${p.titulo}» sumada al ${formatDateAR(selectedDate)}`);
-      await reloadAll();
+    } else {
+      toast.error('No se pudo sumar la prioridad al día.');
     }
   };
 
-  const handleAssignExistingTask = async (taskId: number) => {
-    const res = await fetch(`/api/tareas/${taskId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fecha: selectedDate, planificacionId: plan.id }),
+  const handleAssignExistingTask = async (task: TareaItem) => {
+    const prevPlan = plan;
+    const prevTareas = tareasList;
+    const movedTask: TareaItem = { ...task, fecha: selectedDate };
+
+    // Optimistic UI: quitar de otro día si estaba y mover a selectedDate
+    setPlan((curr) => {
+      const nextDias = curr.dias.map((d) => {
+        const filtered = d.tareas.filter((t) => t.id !== task.id);
+        if (d.fecha !== selectedDate) return { ...d, tareas: filtered };
+        return {
+          ...d,
+          tareas: [...filtered, movedTask].sort((a, b) =>
+            (a.horaInicio || '99:99').localeCompare(b.horaInicio || '99:99')
+          ),
+        };
+      });
+      return { ...curr, dias: nextDias, cumplimientoPct: calcCumplimiento(nextDias) };
     });
-    if (res.ok) {
-      toast.success(`Tarea asignada al ${formatDateAR(selectedDate)}`);
-      await reloadAll();
+    setTareasList((prev) =>
+      prev.map((t) => (t.id === task.id ? { ...t, fecha: selectedDate } : t))
+    );
+    toast.success(`Tarea asignada al ${formatDateAR(selectedDate)}`);
+
+    try {
+      const res = await fetch(`/api/tareas/${task.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fecha: selectedDate, planificacionId: plan.id }),
+      });
+      if (!res.ok) {
+        setPlan(prevPlan);
+        setTareasList(prevTareas);
+        toast.error('No se pudo mover la tarea.');
+      }
+    } catch {
+      setPlan(prevPlan);
+      setTareasList(prevTareas);
+      toast.error('Error de conexión.');
     }
   };
 
@@ -267,7 +417,7 @@ export function PlanificacionDetailClient({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         titulo: h.nombre,
-        descripcion: 'Hábito proyectado en planificación semanal.',
+        descripcion: 'Hábito colocado manualmente en la planificación semanal.',
         fecha: selectedDate,
         horaInicio: h.horaSugerida || '18:00',
         duracionMinutos: h.duracionMinutos,
@@ -278,8 +428,13 @@ export function PlanificacionDetailClient({
       }),
     });
     if (res.ok) {
+      const json = await res.json().catch(() => ({}));
+      if (json.tarea) {
+        addTaskIntoPlanState(json.tarea as TareaItem);
+      }
       toast.success(`Hábito «${h.nombre}» incluido en ${formatDateAR(selectedDate)}`);
-      await reloadAll();
+    } else {
+      toast.error('No se pudo incluir el hábito.');
     }
   };
 
@@ -300,12 +455,12 @@ export function PlanificacionDetailClient({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(data?.error?.message || 'No se pudo procesar el PDF.');
+        toast.error(data?.error?.message || 'No se pudo procesar el archivo.');
         return;
       }
       toast.success(`Horarios laborales extraídos de ${file.name}`);
       setPdfModalOpen(false);
-      await reloadAll();
+      await reloadPlanOnly();
     } finally {
       setUploadingPdf(false);
       e.target.value = '';
@@ -344,9 +499,24 @@ export function PlanificacionDetailClient({
         ),
       });
       if (res.ok) {
+        const saved = (await res.json()) as BloqueItem;
+        setPlan((curr) => {
+          const nextDias = curr.dias.map((d) => {
+            if (d.fecha !== blockModal.fecha) return d;
+            const list = blockModal.editing
+              ? d.bloquesLaborales.map((b) => (b.id === saved.id ? saved : b))
+              : [...d.bloquesLaborales, saved];
+            return {
+              ...d,
+              bloquesLaborales: list.sort((a, b) => a.horaInicio.localeCompare(b.horaInicio)),
+            };
+          });
+          return { ...curr, dias: nextDias, horasLaborales: calcHorasLaborales(nextDias) };
+        });
         toast.success('Horario laboral guardado');
         setBlockModal(null);
-        await reloadAll();
+      } else {
+        toast.error('No se pudo guardar el horario laboral.');
       }
     } finally {
       setSaving(false);
@@ -354,56 +524,126 @@ export function PlanificacionDetailClient({
   };
 
   const handleDeleteBlock = async (bloqueId: number) => {
-    const res = await fetch(`/api/planificaciones/${plan.id}/bloques?bloqueId=${bloqueId}`, {
-      method: 'DELETE',
+    const prevPlan = plan;
+    setPlan((curr) => {
+      const nextDias = curr.dias.map((d) => ({
+        ...d,
+        bloquesLaborales: d.bloquesLaborales.filter((b) => b.id !== bloqueId),
+      }));
+      return {
+        ...curr,
+        dias: nextDias,
+        horasLaborales: calcHorasLaborales(nextDias),
+        solapamientos: curr.solapamientos.filter((s) => !s.id.endsWith(`:${bloqueId}`)),
+      };
     });
-    if (res.ok) {
-      toast.success('Bloque laboral eliminado');
-      await reloadAll();
+    toast.success('Bloque laboral eliminado');
+
+    try {
+      const res = await fetch(`/api/planificaciones/${plan.id}/bloques?bloqueId=${bloqueId}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        setPlan(prevPlan);
+        toast.error('No se pudo eliminar el bloque laboral.');
+      }
+    } catch {
+      setPlan(prevPlan);
+      toast.error('Error de conexión.');
     }
   };
 
   const handleAcceptDraft = async () => {
+    const prevEstado = plan.estado;
+    setPlan((curr) => ({ ...curr, estado: 'aceptada' }));
     const res = await fetch(`/api/planificaciones/${plan.id}/aceptar`, { method: 'POST' });
     if (res.ok) {
       toast.success('Planificación aceptada');
-      await reloadAll();
+    } else {
+      setPlan((curr) => ({ ...curr, estado: prevEstado }));
+      toast.error('No se pudo aceptar la planificación.');
     }
   };
 
   const handleSaveTaskEdit = async () => {
     if (!editingTask) return;
-    setSaving(true);
+    const target = editingTask;
+    const prevPlan = plan;
+    setEditingTask(null);
+
+    // Optimistic update en plan.dias
+    setPlan((curr) => {
+      const nextDias = curr.dias.map((d) => {
+        const without = d.tareas.filter((t) => t.id !== target.id);
+        if (d.fecha !== target.fecha) return { ...d, tareas: without };
+        return {
+          ...d,
+          tareas: [...without, target].sort((a, b) =>
+            (a.horaInicio || '99:99').localeCompare(b.horaInicio || '99:99')
+          ),
+        };
+      });
+      return { ...curr, dias: nextDias, cumplimientoPct: calcCumplimiento(nextDias) };
+    });
+    setTareasList((prev) => prev.map((t) => (t.id === target.id ? { ...t, ...target } : t)));
+    toast.success('Actividad actualizada');
+
     try {
-      const res = await fetch(`/api/tareas/${editingTask.id}`, {
+      const res = await fetch(`/api/tareas/${target.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          titulo: editingTask.titulo,
-          fecha: editingTask.fecha,
-          horaInicio: editingTask.horaInicio,
-          duracionMinutos: editingTask.duracionMinutos,
-          tipoEsfuerzo: editingTask.tipoEsfuerzo,
-          intensidad: editingTask.intensidad,
+          titulo: target.titulo,
+          fecha: target.fecha,
+          horaInicio: target.horaInicio,
+          duracionMinutos: target.duracionMinutos,
+          tipoEsfuerzo: target.tipoEsfuerzo,
+          intensidad: target.intensidad,
         }),
       });
-      if (res.ok) {
-        toast.success('Actividad actualizada');
-        setEditingTask(null);
-        await reloadAll();
+      if (!res.ok) {
+        setPlan(prevPlan);
+        toast.error('No se pudo guardar la edición.');
       }
-    } finally {
-      setSaving(false);
+    } catch {
+      setPlan(prevPlan);
+      toast.error('Error de conexión.');
     }
   };
 
   const handleDeleteTask = async () => {
     if (!deletingTask) return;
-    const res = await fetch(`/api/tareas/${deletingTask.id}`, { method: 'DELETE' });
-    if (res.ok) {
-      toast.success('Actividad eliminada');
-      setDeletingTask(null);
-      await reloadAll();
+    const target = deletingTask;
+    const prevPlan = plan;
+    const prevTareas = tareasList;
+    setDeletingTask(null);
+
+    setPlan((curr) => {
+      const nextDias = curr.dias.map((d) => ({
+        ...d,
+        tareas: d.tareas.filter((t) => t.id !== target.id),
+      }));
+      return {
+        ...curr,
+        dias: nextDias,
+        cumplimientoPct: calcCumplimiento(nextDias),
+        solapamientos: curr.solapamientos.filter((s) => !s.id.includes(`:${target.id}:`) && !s.id.endsWith(`:${target.id}`)),
+      };
+    });
+    setTareasList((prev) => prev.filter((t) => t.id !== target.id));
+    toast.success('Actividad eliminada');
+
+    try {
+      const res = await fetch(`/api/tareas/${target.id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        setPlan(prevPlan);
+        setTareasList(prevTareas);
+        toast.error('No se pudo eliminar la actividad.');
+      }
+    } catch {
+      setPlan(prevPlan);
+      setTareasList(prevTareas);
+      toast.error('Error de conexión.');
     }
   };
 
@@ -411,9 +651,9 @@ export function PlanificacionDetailClient({
     ? plan.dias
     : plan.dias.filter((d) => d.fecha === selectedDate);
 
-  const visibleSolapamientos = showAllDays
-    ? plan.solapamientos
-    : plan.solapamientos.filter((s) => s.fecha === selectedDate);
+  const visibleSolapamientos = (
+    showAllDays ? plan.solapamientos : plan.solapamientos.filter((s) => s.fecha === selectedDate)
+  ).filter((s) => !dismissedWarnings.includes(s.id));
 
   const prioridadesActivas = prioridades.filter((p) => p.estado !== 'completada');
 
@@ -423,7 +663,7 @@ export function PlanificacionDetailClient({
         backHref="/planificacion"
         backLabel="Historial semanal"
         title={`Semana ${formatDateAR(plan.semanaInicio)} al ${formatDateAR(plan.semanaFin)}`}
-        description={`Cumplimiento ${plan.cumplimientoPct}% · ${plan.horasLaborales} h laborales · Todo en un solo lugar para armar tu semana`}
+        description={`Cumplimiento ${plan.cumplimientoPct}% · ${plan.horasLaborales} h laborales · Colocá manualmente prioridades, tareas y hábitos`}
         actions={
           <>
             {plan.estado === 'borrador' && (
@@ -432,7 +672,7 @@ export function PlanificacionDetailClient({
               </button>
             )}
             <button type="button" onClick={() => setPdfModalOpen(true)} className="sx-btn">
-              <FileUp className="w-3.5 h-3.5" /> Horarios PDF
+              <FileUp className="w-3.5 h-3.5" /> Horarios (PDF / Foto)
             </button>
             <button
               type="button"
@@ -488,18 +728,38 @@ export function PlanificacionDetailClient({
         })}
       </div>
 
-      {/* Solapamientos horarios */}
+      {/* Solapamientos horarios con botón "Ignorar advertencia" */}
       {visibleSolapamientos.length > 0 && (
         <div className="space-y-2">
-          {visibleSolapamientos.map((s, idx) => (
+          {visibleSolapamientos.length > 1 && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => dismissManyWarnings(visibleSolapamientos.map((s) => s.id))}
+                className="font-mono-tech text-[10px] uppercase tracking-wider px-3 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 transition"
+              >
+                Ignorar todas ({visibleSolapamientos.length})
+              </button>
+            </div>
+          )}
+          {visibleSolapamientos.map((s) => (
             <div
-              key={idx}
-              className="px-4 py-3 rounded-xl bg-amber-500/10 text-amber-300 text-xs flex items-center gap-2.5"
+              key={s.id}
+              className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
             >
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>
-                <strong>{formatDateAR(s.fecha)}:</strong> {s.mensaje}
-              </span>
+              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+                <span>
+                  <strong>{formatDateAR(s.fecha)}:</strong> {s.mensaje}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => dismissWarning(s.id)}
+                className="inline-flex items-center gap-1.5 self-end sm:self-center shrink-0 px-3 py-1.5 rounded-full bg-amber-400/15 hover:bg-amber-400 hover:text-black text-amber-200 font-mono-tech text-[10px] uppercase tracking-wider transition"
+              >
+                <X className="w-3 h-3" /> Ignorar advertencia
+              </button>
             </div>
           ))}
         </div>
@@ -832,7 +1092,7 @@ export function PlanificacionDetailClient({
 
           {drawerTab === 'tareas' && (
             <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-              {tareasDisponibles
+              {tareasList
                 .filter((t) => !t.habitoId)
                 .map((t) => {
                   const ya = idsEnDia.has(t.id);
@@ -854,7 +1114,7 @@ export function PlanificacionDetailClient({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => handleAssignExistingTask(t.id)}
+                          onClick={() => handleAssignExistingTask(t)}
                           className="sx-btn py-1 px-2.5 text-[10px] shrink-0"
                         >
                           + Día
@@ -902,10 +1162,10 @@ export function PlanificacionDetailClient({
         </aside>
       </div>
 
-      {/* Modal Cargar Horarios PDF directo en esta semana */}
+      {/* Modal Cargar Horarios (PDF o Foto) directo en esta semana */}
       <ModalShell
         open={pdfModalOpen}
-        title="Cargar horarios laborales (PDF)"
+        title="Cargar horarios laborales (PDF o Foto)"
         onClose={() => setPdfModalOpen(false)}
         footer={
           <button type="button" onClick={() => setPdfModalOpen(false)} className="sx-btn-ghost">
@@ -915,10 +1175,10 @@ export function PlanificacionDetailClient({
       >
         <div className="space-y-4">
           <p className="text-xs text-neutral-400">
-            Subí tu PDF de turnos para la semana del{' '}
+            Subí un <strong className="text-white">PDF o una foto (JPG, PNG, WEBP, HEIC)</strong> con tus turnos para la semana del{' '}
             <strong className="text-white">{formatDateAR(plan.semanaInicio)}</strong>. Gemini leerá tus días y horarios automáticamente.
           </p>
-          <FormField label="Nombre / Alias a buscar en el PDF">
+          <FormField label="Nombre / Alias a buscar en el archivo">
             <input
               type="text"
               value={nombreBuscarPdf}
@@ -929,10 +1189,10 @@ export function PlanificacionDetailClient({
           </FormField>
           <label className="sx-btn-solid w-full cursor-pointer py-3">
             <Upload className="w-4 h-4" />
-            {uploadingPdf ? 'Leyendo PDF con Gemini...' : 'Seleccionar archivo PDF'}
+            {uploadingPdf ? 'Leyendo archivo con Gemini...' : 'Seleccionar PDF o Foto'}
             <input
               type="file"
-              accept="application/pdf,.pdf"
+              accept="application/pdf,.pdf,image/*"
               disabled={uploadingPdf}
               onChange={handleUploadPdfDirect}
               className="hidden"

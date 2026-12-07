@@ -11,13 +11,14 @@ export const POST = withAuthApi(async ({ req, user }) => {
   const permitirActualizarAceptada = formData.get('permitirActualizarAceptada') === 'true';
 
   if (!archivo || !(archivo instanceof File)) {
-    throw new ApiError(400, 'PDF_INVALIDO', 'Debés enviar el campo "archivo" con un archivo PDF.');
+    throw new ApiError(400, 'PDF_INVALIDO', 'Debés enviar el campo "archivo" con un PDF o una foto.');
   }
 
   const arrayBuffer = await archivo.arrayBuffer();
   const result = await importarPdfLaboralConGemini(user, {
     archivoBuffer: Buffer.from(arrayBuffer),
-    archivoNombre: archivo.name || 'horarios.pdf',
+    archivoNombre: archivo.name || 'horarios',
+    mimeTypeOpcional: archivo.type || null,
     semanaInicioOpcional: typeof semanaInicio === 'string' && semanaInicio ? semanaInicio : null,
     nombreBuscarOpcional: typeof nombreBuscar === 'string' && nombreBuscar ? nombreBuscar : null,
     permitirActualizarAceptada,

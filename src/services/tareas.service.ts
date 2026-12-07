@@ -280,6 +280,7 @@ export async function listarTareas(usuarioActual: SessionUser, rawQuery: unknown
   if (q.estado) conditions.push(eq(tareas.estado, q.estado));
   if (q.tipoEsfuerzo) conditions.push(eq(tareas.tipoEsfuerzo, q.tipoEsfuerzo));
   if (q.soloHabitos) conditions.push(sql`${tareas.habitoId} IS NOT NULL`);
+  if (q.soloIndependientes) conditions.push(sql`${tareas.habitoId} IS NULL`);
 
   const whereClause = and(...conditions);
 
@@ -348,12 +349,16 @@ export async function crearTarea(
     data.duracionMinutos
   );
 
-  const fechas = data.reglaRecurrencia
-    ? buildRecurrenceDates(data.fecha, data.reglaRecurrencia)
-    : [data.fecha];
+  const duracionDias = data.duracionDias ?? 1;
+  const fechas =
+    duracionDias > 1
+      ? Array.from({ length: duracionDias }, (_, idx) => addDaysIso(data.fecha, idx))
+      : data.reglaRecurrencia
+        ? buildRecurrenceDates(data.fecha, data.reglaRecurrencia)
+        : [data.fecha];
 
   const serieId = fechas.length > 1 ? crypto.randomUUID() : null;
-  const esRecurrente = fechas.length > 1;
+  const esRecurrente = false;
 
   const createdRows = await db.transaction(async (tx) => {
     const inserted: (typeof tareas.$inferSelect)[] = [];
@@ -505,6 +510,7 @@ export async function eliminarTareaLogica(
 }
 
 export interface SolapamientoDTO {
+  id: string;
   fecha: string;
   tipo: 'laboral' | 'descanso';
   mensaje: string;
@@ -557,6 +563,7 @@ export async function detectarSolapamientosRango(
       const bFin = timeToMinutes(b.horaFin);
       if (tIni < bFin && tFin > bIni) {
         alertas.push({
+          id: `${t.fecha}:laboral:${t.id}:${b.id}`,
           fecha: t.fecha,
           tipo: 'laboral',
           tareaId: t.id,
@@ -585,6 +592,7 @@ export async function detectarSolapamientosRango(
       const nextStart = timeToMinutes(next.horaInicio!);
       if (nextStart < prevEndWithRest) {
         alertas.push({
+          id: `${fecha}:descanso:${next.id}:${prev.id}`,
           fecha,
           tipo: 'descanso',
           tareaId: next.id,

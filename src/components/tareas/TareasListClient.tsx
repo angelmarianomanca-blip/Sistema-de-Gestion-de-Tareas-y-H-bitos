@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, ChevronUp, GitBranch, Plus, Search } from 'lucide-react';
@@ -24,23 +24,26 @@ export function TareasListClient({
   initialPage,
   pageSize,
   initialQ,
-  initialSoloHabitos,
 }: {
   initialData: TareaDTO[];
   initialTotal: number;
   initialPage: number;
   pageSize: number;
   initialQ: string;
-  initialSoloHabitos: boolean;
 }) {
   const router = useRouter();
+  const [tasks, setTasks] = useState<TareaDTO[]>(initialData);
+  const [total, setTotal] = useState<number>(initialTotal);
   const [search, setSearch] = useState(initialQ);
-  const [filterMode, setFilterMode] = useState<'todas' | 'dependencias' | 'habitos'>(
-    initialSoloHabitos ? 'habitos' : 'todas'
-  );
+  const [filterMode, setFilterMode] = useState<'todas' | 'dependencias'>('todas');
   const [expandedIds, setExpandedIds] = useState<number[]>(() =>
     initialData.filter((t) => t.dependenciasCount > 0).slice(0, 2).map((t) => t.id)
   );
+
+  useEffect(() => {
+    setTasks(initialData);
+    setTotal(initialTotal);
+  }, [initialData, initialTotal]);
 
   // Modales CRUD
   const [formOpen, setFormOpen] = useState(false);
@@ -56,12 +59,11 @@ export function TareasListClient({
   const [duracionMinutos, setDuracionMinutos] = useState(45);
   const [tipoEsfuerzo, setTipoEsfuerzo] = useState<keyof typeof ESFUERZO_META>('mental');
   const [intensidad, setIntensidad] = useState<'baja' | 'media' | 'alta'>('media');
-  const [recurrencia, setRecurrencia] = useState<'ninguna' | 'diaria' | 'semanal' | 'mensual'>('ninguna');
+  const [duracionDias, setDuracionDias] = useState(1);
 
-  const applyUrlQuery = (nextQ: string, nextMode: 'todas' | 'dependencias' | 'habitos', nextPage = 1) => {
+  const applyUrlQuery = (nextQ: string, nextPage = 1) => {
     const sp = new URLSearchParams();
     if (nextQ.trim()) sp.set('q', nextQ.trim());
-    if (nextMode === 'habitos') sp.set('soloHabitos', 'true');
     if (nextPage > 1) sp.set('page', String(nextPage));
     router.push(`/tareas${sp.toString() ? `?${sp.toString()}` : ''}`);
   };
@@ -76,7 +78,7 @@ export function TareasListClient({
     setDuracionMinutos(45);
     setTipoEsfuerzo('mental');
     setIntensidad('media');
-    setRecurrencia('ninguna');
+    setDuracionDias(1);
     setFormOpen(true);
   };
 
@@ -90,7 +92,7 @@ export function TareasListClient({
     setDuracionMinutos(t.duracionMinutos);
     setTipoEsfuerzo(t.tipoEsfuerzo);
     setIntensidad(t.intensidad);
-    setRecurrencia('ninguna');
+    setDuracionDias(1);
     setFormOpen(true);
   };
 
@@ -99,6 +101,7 @@ export function TareasListClient({
       toast.error('El título es obligatorio.');
       return;
     }
+    const diasValidos = Math.max(1, Math.min(90, Math.round(Number(duracionDias) || 1)));
     setSaving(true);
     try {
       const url = editing ? `/api/tareas/${editing.id}` : '/api/tareas';
@@ -122,8 +125,7 @@ export function TareasListClient({
             tipoEsfuerzo,
             intensidad,
             tareaPadreId: parentForNew?.id ?? null,
-            reglaRecurrencia:
-              recurrencia !== 'ninguna' ? { tipo: recurrencia, ocurrencias: 4 } : null,
+            duracionDias: parentForNew ? 1 : diasValidos,
           };
 
       const res = await fetch(url, {
@@ -136,12 +138,52 @@ export function TareasListClient({
         toast.error(json?.error?.message || 'No se pudo guardar la tarea.');
         return;
       }
-      toast.success(editing ? 'Tarea actualizada' : 'Tarea creada');
-      if (parentForNew && !expandedIds.includes(parentForNew.id)) {
-        setExpandedIds((prev) => [...prev, parentForNew.id]);
+
+      if (editing) {
+        setTasks((prev) => prev.map((item) => (item.id === editing.id ? { ...item, ...json } : item)));
+        toast.success('Tarea actualizada');
+      } else {
+        const creadas = Number(json.ocurrenciasCreadas || 1);
+        toast.success(
+          creadas > 1 ? `Tarea creada para ${creadas} días consecutivos` : 'Tarea creada'
+        );
+        if (parentForNew) {
+          if (!expandedIds.includes(parentForNew.id)) {
+            setExpandedIds((prev) => [...prev, parentForNew.id]);
+          }
+          if (json.tarea) {
+            setTasks((prev) =>
+              prev.map((item) =>
+                item.id === parentForNew.id
+                  ? {
+                      ...item,
+                      dependenciasCount: item.dependenciasCount + 1,
+                      dependencias: [...item.dependencias, json.tarea],
+                    }
+                  : item
+              )
+            );
+          }
+        } else if (creadas === 1 && json.tarea) {
+          setTasks((prev) => [json.tarea as TareaDTO, ...prev]);
+          setTotal((prev) => prev + 1);
+        } else {
+          // Si se crearon múltiples días, recargar el listado en una sola llamada rápida
+          const sp = new URLSearchParams({
+            soloIndependientes: 'true',
+            page: String(initialPage),
+            pageSize: String(pageSize),
+          });
+          if (search.trim()) sp.set('q', search.trim());
+          const listRes = await fetch(`/api/tareas?${sp.toString()}`);
+          if (listRes.ok) {
+            const listJson = await listRes.json();
+            setTasks(listJson.data || []);
+            setTotal(listJson.total ?? total + creadas);
+          }
+        }
       }
       setFormOpen(false);
-      router.refresh();
     } finally {
       setSaving(false);
     }
@@ -149,33 +191,54 @@ export function TareasListClient({
 
   const handleDelete = async () => {
     if (!deleting) return;
-    setSaving(true);
+    const target = deleting;
+    const prevTasks = tasks;
+    const prevTotal = total;
+    setDeleting(null);
+    setTasks((prev) => prev.filter((item) => item.id !== target.id));
+    setTotal((prev) => Math.max(0, prev - 1));
+
     try {
-      const res = await fetch(`/api/tareas/${deleting.id}`, { method: 'DELETE' });
-      if (res.ok) {
-        toast.success('Tarea eliminada');
-        setDeleting(null);
-        router.refresh();
+      const res = await fetch(`/api/tareas/${target.id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        setTasks(prevTasks);
+        setTotal(prevTotal);
+        toast.error('No se pudo eliminar la tarea.');
+        return;
       }
-    } finally {
-      setSaving(false);
+      toast.success('Tarea eliminada');
+    } catch {
+      setTasks(prevTasks);
+      setTotal(prevTotal);
+      toast.error('Error de conexión al eliminar.');
     }
   };
 
   const handleCycleStatus = async (t: TareaDTO) => {
     const next = nextTaskStatus(t.estado);
-    const res = await fetch(`/api/tareas/${t.id}/estado`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ estado: next }),
-    });
-    if (res.ok) {
-      toast.success(
-        t.habitoId
-          ? `Sincronizado Tareas ↔ Hábitos → ${ESTADO_META[next].label}`
-          : `${t.titulo} → ${ESTADO_META[next].label}`
+    const prevEstado = t.estado;
+    setTasks((prev) =>
+      prev.map((item) => (item.id === t.id ? { ...item, estado: next } : item))
+    );
+    toast.success(`${t.titulo} → ${ESTADO_META[next].label}`);
+
+    try {
+      const res = await fetch(`/api/tareas/${t.id}/estado`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ estado: next }),
+      });
+      if (!res.ok) {
+        setTasks((prev) =>
+          prev.map((item) => (item.id === t.id ? { ...item, estado: prevEstado } : item))
+        );
+        toast.error('No se pudo guardar el cambio de estado.');
+      }
+    } catch {
+      setTasks((prev) =>
+        prev.map((item) => (item.id === t.id ? { ...item, estado: prevEstado } : item))
       );
-      router.refresh();
+      toast.error('Error de conexión al actualizar estado.');
     }
   };
 
@@ -187,15 +250,15 @@ export function TareasListClient({
 
   const visibleItems =
     filterMode === 'dependencias'
-      ? initialData.filter((t) => t.dependenciasCount > 0 || t.tareaPadreId !== null)
-      : initialData;
+      ? tasks.filter((t) => t.dependenciasCount > 0 || t.tareaPadreId !== null)
+      : tasks;
 
   return (
     <div className="space-y-8 max-w-6xl mx-auto animate-reveal">
       <PageHeader
         eyebrow="EJECUCIÓN"
-        title="Tareas y Dependencias"
-        description="Desplegá cualquier tarea padre para ver su cadena. Cada hija aparece también en su fecha destino."
+        title="Tareas Independientes"
+        description="Creá tareas puntuales o de varios días consecutivos. Cada módulo (Tareas, Hábitos y Prioridades) funciona por separado y los colocás a elección al armar tu semana."
         actions={
           <button type="button" onClick={() => openCreate()} className="sx-btn-solid">
             <Plus className="w-3.5 h-3.5" /> Nueva tarea
@@ -203,11 +266,11 @@ export function TareasListClient({
         }
       />
 
-      {/* Búsqueda y filtros flotantes (idénticos al mockup) */}
+      {/* Búsqueda y filtros flotantes */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          applyUrlQuery(search, filterMode, 1);
+          applyUrlQuery(search, 1);
         }}
         className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pb-4 border-b border-white/[0.08]"
       >
@@ -226,18 +289,12 @@ export function TareasListClient({
             [
               ['todas', 'Todas'],
               ['dependencias', 'Dependencias'],
-              ['habitos', 'Hábitos'],
             ] as const
           ).map(([k, lbl]) => (
             <button
               key={k}
               type="button"
-              onClick={() => {
-                setFilterMode(k);
-                if (k === 'habitos' || filterMode === 'habitos') {
-                  applyUrlQuery(search, k, 1);
-                }
-              }}
+              onClick={() => setFilterMode(k)}
               className={`px-3.5 py-2 rounded-full text-xs font-medium transition ${
                 filterMode === k
                   ? 'bg-white text-black'
@@ -253,7 +310,7 @@ export function TareasListClient({
       {visibleItems.length === 0 ? (
         <EmptyState
           title="No se encontraron tareas"
-          description="Ajustá los filtros o creá una nueva tarea con cálculo automático de descanso."
+          description="Ajustá los filtros o creá una nueva tarea independiente eligiendo cuántos días dura."
           action={
             <button type="button" onClick={() => openCreate()} className="sx-btn-solid">
               + Crear tarea
@@ -284,16 +341,6 @@ export function TareasListClient({
                         >
                           {t.titulo}
                         </Link>
-                        {t.habitoId && (
-                          <span className="font-mono-tech text-[9px] uppercase px-2 py-0.5 rounded-full bg-white/[0.07] text-neutral-300">
-                            Hábito
-                          </span>
-                        )}
-                        {t.esRecurrente && (
-                          <span className="font-mono-tech text-[9px] uppercase px-2 py-0.5 rounded-full bg-white/[0.05] text-neutral-400">
-                            Recurrente
-                          </span>
-                        )}
                         {t.tareaPadre && (
                           <span className="text-[11px] text-neutral-400">
                             ↳ de {t.tareaPadre.titulo}
@@ -399,8 +446,8 @@ export function TareasListClient({
       <Pagination
         page={initialPage}
         pageSize={pageSize}
-        total={initialTotal}
-        onPageChange={(nextP) => applyUrlQuery(search, filterMode, nextP)}
+        total={total}
+        onPageChange={(nextP) => applyUrlQuery(search, nextP)}
       />
 
       {/* Modal Crear / Editar Tarea */}
@@ -444,7 +491,7 @@ export function TareasListClient({
             />
           </FormField>
           <div className="grid grid-cols-3 gap-2">
-            <FormField label="Fecha">
+            <FormField label="Fecha inicio">
               <input
                 type="date"
                 value={fecha}
@@ -497,19 +544,18 @@ export function TareasListClient({
             </FormField>
           </div>
           {!editing && !parentForNew && (
-            <FormField label="Repetición">
-              <select
-                value={recurrencia}
-                onChange={(e) =>
-                  setRecurrencia(e.target.value as 'ninguna' | 'diaria' | 'semanal' | 'mensual')
-                }
-                className="sx-input w-full px-3 py-2"
-              >
-                <option value="ninguna">Sin repetición</option>
-                <option value="diaria">Diaria (4 ocurrencias)</option>
-                <option value="semanal">Semanal (4 ocurrencias)</option>
-                <option value="mensual">Mensual (4 ocurrencias)</option>
-              </select>
+            <FormField label="Cantidad de días que dura esta tarea">
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={duracionDias}
+                onChange={(e) => setDuracionDias(Math.max(1, Math.min(90, Number(e.target.value) || 1)))}
+                className="sx-input w-full px-3 py-2 font-mono-tech"
+              />
+              <p className="text-[11px] text-neutral-500 mt-1">
+                1 = solo ese día. Más de 1 crea la tarea independiente para esa cantidad de días consecutivos.
+              </p>
             </FormField>
           )}
         </div>

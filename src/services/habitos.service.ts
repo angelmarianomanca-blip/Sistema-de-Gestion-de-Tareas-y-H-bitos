@@ -245,7 +245,8 @@ export async function listarHabitosConMes(
 }
 
 /**
- * Implementa RF-HA1 y RF-HA3: Alta de hábito con proyección automática de los próximos 14 días en tareas.
+ * Implementa RF-HA1: Alta de hábito independiente en su propio módulo (sin contaminar el módulo de Tareas).
+ * El usuario decide desde «Armar mi semana» en qué días coloca cada hábito.
  */
 export async function crearHabito(usuarioActual: SessionUser, input: unknown) {
   const data = parseOrThrow(createHabitoSchema, input);
@@ -270,20 +271,10 @@ export async function crearHabito(usuarioActual: SessionUser, input: unknown) {
     })
     .returning();
 
-  const hoy = getTodayArgentina();
-  const desde = data.fechaInicio < hoy ? hoy : data.fechaInicio;
-  const hasta = addDaysIso(desde, 14);
-  const tareasProyectadas = await proyectarHabitoEnRango(
-    usuarioActual.id,
-    created,
-    desde,
-    hasta
-  );
-
   return {
     ...created,
     diasSemana: data.diasSemana,
-    tareasProyectadas,
+    tareasProyectadas: 0,
   };
 }
 

@@ -66,7 +66,7 @@ export function ImportarPdfClient({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = data?.error?.message || 'No se pudo interpretar el PDF.';
+        const msg = data?.error?.message || 'No se pudo interpretar el archivo.';
         setIaErrorNotice(msg);
         toast.error(msg);
         return;
@@ -78,7 +78,7 @@ export function ImportarPdfClient({
       setNombreReconocido(data.nombreReconocido || null);
       setAdvertencias(data.advertencias || []);
       setBloques(data.planificacion.bloquesLaborales || []);
-      toast.success('Borrador semanal generado desde PDF. Revisá antes de aceptar.');
+      toast.success('Borrador semanal generado desde el archivo. Revisá antes de aceptar.');
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -151,9 +151,8 @@ export function ImportarPdfClient({
           toast.error('No se pudo confirmar la planificación.');
           return;
         }
-        toast.success('Planificación semanal aceptada y consolidada con tus hábitos');
+        toast.success('Planificación semanal aceptada. Ya podés sumar tus tareas, prioridades y hábitos.');
         router.push(`/planificacion/${targetId}`);
-        router.refresh();
       } else {
         toast.success('Borrador guardado');
       }
@@ -178,8 +177,8 @@ export function ImportarPdfClient({
       <PageHeader
         backHref="/planificacion"
         backLabel="Historial"
-        title="Importar Horarios PDF"
-        description="Subí tu cronograma PDF (máx. 10 MB) para extraer tus turnos con Google Gemini, o editá el borrador manualmente."
+        title="Importar Horarios (PDF o Foto)"
+        description="Subí tu cronograma en PDF o foto (JPG, PNG, WEBP, HEIC — máx. 10 MB) para extraer tus turnos con Google Gemini, o editá el borrador manualmente."
         actions={
           <>
             <button
@@ -213,7 +212,7 @@ export function ImportarPdfClient({
               className="sx-input px-3.5 py-2 text-xs font-mono-tech"
             />
           </FormField>
-          <FormField label="Nombre / Alias a buscar en el PDF">
+          <FormField label="Nombre / Alias a buscar en el archivo">
             <input
               type="text"
               value={nombreBuscar}
@@ -232,10 +231,10 @@ export function ImportarPdfClient({
 
         <label className="sx-btn cursor-pointer shrink-0">
           <Upload className="w-3.5 h-3.5" />
-          {uploading ? 'Analizando PDF...' : 'Seleccionar PDF'}
+          {uploading ? 'Analizando archivo...' : 'Seleccionar PDF o Foto'}
           <input
             type="file"
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,image/*"
             onChange={handleFileChange}
             disabled={uploading}
             className="hidden"
@@ -278,7 +277,7 @@ export function ImportarPdfClient({
 
           {bloques.length === 0 ? (
             <div className="sx-surface p-6 text-xs text-neutral-400 leading-relaxed">
-              Subí un archivo PDF para extraer automáticamente tus bloques laborales, o usá el botón{' '}
+              Subí un PDF o una foto de tu cronograma para extraer automáticamente tus bloques laborales, o usá el botón{' '}
               <strong className="text-white">+ Bloque</strong> en el panel derecho para armar tu borrador manualmente.
             </div>
           ) : (
@@ -388,7 +387,7 @@ export function ImportarPdfClient({
       <ConfirmDialog
         open={confirmAcceptOpen}
         title="Aceptar planificación semanal"
-        description="Al aceptar, esta semana se consolidará en tu historial mensual y tus hábitos activos se proyectarán automáticamente en los 7 días."
+        description="Al aceptar, esta semana se consolidará en tu historial y podrás colocar manualmente las prioridades, tareas y hábitos que elijas en cada día."
         confirmLabel="Aceptar definitivamente"
         loading={saving}
         onCancel={() => setConfirmAcceptOpen(false)}

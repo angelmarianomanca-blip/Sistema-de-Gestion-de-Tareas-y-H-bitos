@@ -22,7 +22,7 @@ export default async function PlanificacionDetailPage({
   try {
     const [plan, tareasRes, habitosRes, prioridadesList] = await Promise.all([
       obtenerPlanificacionPorId(user, numId),
-      listarTareas(user, { page: 1, pageSize: 50 }),
+      listarTareas(user, { soloIndependientes: true, page: 1, pageSize: 50 }),
       listarHabitosConMes(user),
       listarPrioridades(user),
     ]);

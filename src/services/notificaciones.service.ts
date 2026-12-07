@@ -20,8 +20,8 @@ function getNextOccurrenceDate(
 }
 
 /**
- * Implementa RF-CA3 y Regla 6: Genera notificaciones idempotentes con 30 días (1 mes) de anticipación
- * en hora de Argentina (America/Argentina/Buenos_Aires), más refuerzos opcionales configurados en perfil.
+ * Implementa RF-CA3 y Regla 6 (optimizado sin N+1):
+ * Carga las claves existentes en una sola consulta y solo inserta/actualiza diferencias.
  */
 export async function generarNotificacionesAnticipadas(
   usuarioId: number,
@@ -29,28 +29,44 @@ export async function generarNotificacionesAnticipadas(
 ): Promise<number> {
   const hoy = fechaBaseIso ?? getTodayArgentina();
 
-  const [userRow] = await db
-    .select({ preferenciasAlertas: usuarios.preferenciasAlertas })
-    .from(usuarios)
-    .where(eq(usuarios.id, usuarioId))
-    .limit(1);
+  const [[userRow], fechas, existingNotifs] = await Promise.all([
+    db
+      .select({ preferenciasAlertas: usuarios.preferenciasAlertas })
+      .from(usuarios)
+      .where(eq(usuarios.id, usuarioId))
+      .limit(1),
+    db
+      .select()
+      .from(fechasImportantes)
+      .where(
+        and(
+          eq(fechasImportantes.usuarioId, usuarioId),
+          eq(fechasImportantes.activo, true)
+        )
+      ),
+    db
+      .select({
+        id: notificaciones.id,
+        claveIdempotencia: notificaciones.claveIdempotencia,
+        diasRestantes: notificaciones.diasRestantes,
+      })
+      .from(notificaciones)
+      .where(eq(notificaciones.usuarioId, usuarioId)),
+  ]);
+
+  if (fechas.length === 0) return 0;
 
   const prefs = safeJsonParse<{ diasRefuerzo: number[]; pushHabilitado: boolean }>(
     userRow?.preferenciasAlertas,
     { diasRefuerzo: [7, 1], pushHabilitado: false }
   );
 
-  const fechas = await db
-    .select()
-    .from(fechasImportantes)
-    .where(
-      and(
-        eq(fechasImportantes.usuarioId, usuarioId),
-        eq(fechasImportantes.activo, true)
-      )
-    );
+  const existingByKey = new Map(
+    existingNotifs.map((n) => [n.claveIdempotencia, { id: n.id, diasRestantes: n.diasRestantes }])
+  );
 
-  let createdCount = 0;
+  const toInsert: (typeof notificaciones.$inferInsert)[] = [];
+  const toUpdateDays: { id: number; diasRestantes: number }[] = [];
 
   for (const f of fechas) {
     const fechaEfectiva = getNextOccurrenceDate(f.fecha, f.recurrenteAnual, hoy);
@@ -58,17 +74,11 @@ export async function generarNotificacionesAnticipadas(
     const diasRestantes = diffDaysIso(hoy, fechaEfectiva);
     const ventana = f.diasAnticipacion || 30;
 
-    // Alerta principal a 30 días (o diasAnticipacion configurado)
     if (diasRestantes >= 0 && diasRestantes <= ventana) {
       const clave = `alerta:${f.id}:${anioEvento}:${ventana}`;
-      const [exists] = await db
-        .select({ id: notificaciones.id })
-        .from(notificaciones)
-        .where(eq(notificaciones.claveIdempotencia, clave))
-        .limit(1);
-
-      if (!exists) {
-        await db.insert(notificaciones).values({
+      const found = existingByKey.get(clave);
+      if (!found) {
+        toInsert.push({
           usuarioId,
           fechaImportanteId: f.id,
           claveIdempotencia: clave,
@@ -82,27 +92,16 @@ export async function generarNotificacionesAnticipadas(
           diasRestantes,
           leida: false,
         });
-        createdCount++;
-      } else {
-        await db
-          .update(notificaciones)
-          .set({ diasRestantes })
-          .where(eq(notificaciones.id, exists.id));
+      } else if (found.diasRestantes !== diasRestantes) {
+        toUpdateDays.push({ id: found.id, diasRestantes });
       }
     }
 
-    // Refuerzos opcionales (ej. 7 días y 1 día antes)
     for (const diaRef of prefs.diasRefuerzo || []) {
       if (diasRestantes >= 0 && diasRestantes <= diaRef) {
         const claveRef = `refuerzo:${f.id}:${anioEvento}:${diaRef}`;
-        const [existsRef] = await db
-          .select({ id: notificaciones.id })
-          .from(notificaciones)
-          .where(eq(notificaciones.claveIdempotencia, claveRef))
-          .limit(1);
-
-        if (!existsRef) {
-          await db.insert(notificaciones).values({
+        if (!existingByKey.has(claveRef)) {
+          toInsert.push({
             usuarioId,
             fechaImportanteId: f.id,
             claveIdempotencia: claveRef,
@@ -113,17 +112,26 @@ export async function generarNotificacionesAnticipadas(
             diasRestantes,
             leida: false,
           });
-          createdCount++;
         }
       }
     }
   }
 
-  return createdCount;
+  if (toInsert.length > 0) {
+    await db.insert(notificaciones).values(toInsert).onConflictDoNothing();
+  }
+  for (const upd of toUpdateDays) {
+    await db
+      .update(notificaciones)
+      .set({ diasRestantes: upd.diasRestantes })
+      .where(eq(notificaciones.id, upd.id));
+  }
+
+  return toInsert.length;
 }
 
 /**
- * Implementa RF-CA3 y RF-CA4: Dispara evaluación idempotente y devuelve las notificaciones del usuario.
+ * Implementa RF-CA3 y RF-CA4: Dispara evaluación rápida sin N+1 y devuelve las notificaciones del usuario.
  */
 export async function listarNotificaciones(usuarioActual: SessionUser) {
   await generarNotificacionesAnticipadas(usuarioActual.id);
@@ -141,9 +149,6 @@ export async function listarNotificaciones(usuarioActual: SessionUser) {
   };
 }
 
-/**
- * Implementa RF-CA4: Marca una notificación como leída.
- */
 export async function marcarNotificacionLeida(
   usuarioActual: SessionUser,
   notificacionId: number
@@ -172,9 +177,6 @@ export async function marcarNotificacionLeida(
   return updated;
 }
 
-/**
- * Implementa RF-CA4: Marca todas las notificaciones del usuario como leídas.
- */
 export async function marcarTodasNotificacionesLeidas(usuarioActual: SessionUser) {
   await db
     .update(notificaciones)

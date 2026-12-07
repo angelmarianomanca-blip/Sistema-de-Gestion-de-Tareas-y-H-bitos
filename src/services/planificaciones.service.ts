@@ -21,7 +21,6 @@ import {
   updateBloqueLaboralSchema,
   updatePlanificacionSchema,
 } from '@/schemas/dominios.schema';
-import { proyectarHabitosActivosEnRango } from './habitos.service';
 import { detectarSolapamientosRango, listarTareas } from './tareas.service';
 
 function calcularHorasBloques(
@@ -68,19 +67,45 @@ export async function listarPlanificaciones(
     .where(and(...conds))
     .orderBy(desc(planificacionesSemanales.semanaInicio));
 
+  if (rows.length === 0) {
+    return { planificaciones: [], agrupadoPorMes: [] };
+  }
+
+  const minInicio = rows.reduce((min, r) => (r.semanaInicio < min ? r.semanaInicio : min), rows[0].semanaInicio);
+  const maxFin = rows.reduce((max, r) => (r.semanaFin > max ? r.semanaFin : max), rows[0].semanaFin);
+
   const [allBloques, allTareas, allAnimos] = await Promise.all([
     db
       .select()
       .from(bloquesLaborales)
-      .where(eq(bloquesLaborales.usuarioId, usuarioActual.id)),
+      .where(
+        and(
+          eq(bloquesLaborales.usuarioId, usuarioActual.id),
+          gte(bloquesLaborales.fecha, minInicio),
+          lte(bloquesLaborales.fecha, maxFin)
+        )
+      ),
     db
       .select()
       .from(tareas)
-      .where(and(eq(tareas.usuarioId, usuarioActual.id), eq(tareas.activo, true))),
+      .where(
+        and(
+          eq(tareas.usuarioId, usuarioActual.id),
+          eq(tareas.activo, true),
+          gte(tareas.fecha, minInicio),
+          lte(tareas.fecha, maxFin)
+        )
+      ),
     db
       .select()
       .from(registrosAnimo)
-      .where(eq(registrosAnimo.usuarioId, usuarioActual.id)),
+      .where(
+        and(
+          eq(registrosAnimo.usuarioId, usuarioActual.id),
+          gte(registrosAnimo.fecha, minInicio),
+          lte(registrosAnimo.fecha, maxFin)
+        )
+      ),
   ]);
 
   const enriched = rows.map((p) => {
@@ -196,10 +221,6 @@ export async function crearPlanificacion(
 
     return plan;
   });
-
-  if (created.estado === 'aceptada') {
-    await proyectarHabitosActivosEnRango(usuarioActual.id, semanaInicio, semanaFin);
-  }
 
   return obtenerPlanificacionPorId(usuarioActual, created.id);
 }
@@ -383,12 +404,6 @@ export async function aceptarPlanificacion(
       })
       .where(eq(planificacionesSemanales.id, planificacionId));
   });
-
-  await proyectarHabitosActivosEnRango(
-    usuarioActual.id,
-    existing.semanaInicio,
-    existing.semanaFin
-  );
 
   return obtenerPlanificacionPorId(usuarioActual, planificacionId);
 }

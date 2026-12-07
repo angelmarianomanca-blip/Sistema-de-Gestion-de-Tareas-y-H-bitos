@@ -11,6 +11,7 @@ export const GET = withAuthApi(async ({ req, user }) => {
     estado: sp.get('estado') ?? undefined,
     tipoEsfuerzo: sp.get('tipoEsfuerzo') ?? undefined,
     soloHabitos: sp.get('soloHabitos') === 'true' ? true : undefined,
+    soloIndependientes: sp.get('soloIndependientes') === 'true' ? true : undefined,
     incluirInactivas: sp.get('incluirInactivas') === 'true' ? true : undefined,
     page: sp.get('page') ?? undefined,
     pageSize: sp.get('pageSize') ?? undefined,

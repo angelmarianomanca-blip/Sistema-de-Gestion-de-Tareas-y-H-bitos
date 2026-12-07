@@ -84,19 +84,51 @@ export function HabitosClient({
     const fecha = `${anio}-${monthStr}-${String(dayNum).padStart(2, '0')}`;
     const cur = h.registrosMes[fecha];
     const next = nextHabitDayStatus(cur);
+    const prevHabitos = habitos;
 
-    const res = await fetch(`/api/habitos/${h.id}/registro`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fecha, estado: next }),
-    });
-    if (!res.ok) {
-      toast.error('No se pudo actualizar el día.');
-      return;
+    const delta =
+      (next === 'completada' ? 1 : next === 'a_medias' ? 0.5 : 0) -
+      (cur === 'completada' ? 1 : cur === 'a_medias' ? 0.5 : 0);
+
+    setHabitos((curr) =>
+      curr.map((item) => {
+        if (item.id !== h.id) return item;
+        const nextReg = { ...item.registrosMes, [fecha]: next };
+        const nextDiasCumplidos = Math.max(0, Math.round((item.progreso.diasCumplidos + delta) * 10) / 10);
+        const pct = Math.min(
+          100,
+          Math.round((nextDiasCumplidos / Math.max(1, item.progreso.duracionObjetivoDias)) * 100)
+        );
+        return {
+          ...item,
+          registrosMes: nextReg,
+          progreso: {
+            ...item.progreso,
+            diasCumplidos: nextDiasCumplidos,
+            porcentaje: pct,
+            puedeGraduar: pct >= 80,
+            puedeForzarGraduacion: pct >= 50,
+          },
+        };
+      })
+    );
+
+    toast.success(`${h.nombre} (${dayNum}/${monthStr}) → ${ESTADO_META[next].label}`);
+
+    try {
+      const res = await fetch(`/api/habitos/${h.id}/registro`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fecha, estado: next }),
+      });
+      if (!res.ok) {
+        setHabitos(prevHabitos);
+        toast.error('No se pudo actualizar el día.');
+      }
+    } catch {
+      setHabitos(prevHabitos);
+      toast.error('Error de conexión al guardar hábito.');
     }
-    toast.success(`Sincronizado Hábitos ↔ Tareas: ${h.nombre} (${dayNum}/${monthStr}) → ${ESTADO_META[next].label}`);
-    await loadMonth(anio, mes);
-    router.refresh();
   };
 
   const openCreate = () => {
@@ -166,10 +198,9 @@ export function HabitosClient({
         toast.error(err?.error?.message || 'Error al guardar hábito');
         return;
       }
-      toast.success(editing ? 'Hábito actualizado' : 'Hábito creado y proyectado en tareas');
+      toast.success(editing ? 'Hábito actualizado' : 'Hábito creado (disponible en Armar mi semana)');
       setFormOpen(false);
       await loadMonth(anio, mes);
-      router.refresh();
     } finally {
       setSaving(false);
     }
@@ -200,17 +231,22 @@ export function HabitosClient({
 
   const handleDelete = async () => {
     if (!deleting) return;
-    setSaving(true);
+    const target = deleting;
+    const prevHabitos = habitos;
+    setDeleting(null);
+    setHabitos((curr) => curr.filter((x) => x.id !== target.id));
+
     try {
-      const res = await fetch(`/api/habitos/${deleting.id}`, { method: 'DELETE' });
-      if (res.ok) {
-        toast.success('Hábito eliminado');
-        setDeleting(null);
-        await loadMonth(anio, mes);
-        router.refresh();
+      const res = await fetch(`/api/habitos/${target.id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        setHabitos(prevHabitos);
+        toast.error('No se pudo eliminar el hábito.');
+        return;
       }
-    } finally {
-      setSaving(false);
+      toast.success('Hábito eliminado');
+    } catch {
+      setHabitos(prevHabitos);
+      toast.error('Error de conexión.');
     }
   };
 
@@ -225,7 +261,7 @@ export function HabitosClient({
       <PageHeader
         eyebrow={`HÁBITOS // ${formatMonthYearAR(anio, mes).toUpperCase()}`}
         title="Control de Hábitos"
-        description="Tocá cualquier día para ciclar Verde / Naranja / Rojo. Cada cambio se sincroniza automáticamente con Tareas."
+        description="Módulo independiente de hábitos. Tocá cualquier día para ciclar Verde / Naranja / Rojo y sumalos a tu semana cuando elijas."
         actions={
           <>
             <Link href="/habitos/logrados" className="sx-btn-ghost text-gold-300">

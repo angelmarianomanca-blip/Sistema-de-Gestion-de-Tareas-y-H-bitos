@@ -2,7 +2,6 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { ArrowRight, Bookmark, Pencil, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { DashboardCharts } from './DashboardCharts';
@@ -66,7 +65,6 @@ interface TableroProps {
 }
 
 export function DashboardClient({ initialData }: TableroProps) {
-  const router = useRouter();
   const [data, setData] = useState(initialData);
   const [citasModalOpen, setCitasModalOpen] = useState(false);
   const [citasList, setCitasList] = useState<CitaDTO[]>([]);
@@ -79,7 +77,6 @@ export function DashboardClient({ initialData }: TableroProps) {
   const refreshData = async () => {
     const res = await fetch('/api/tablero');
     if (res.ok) setData(await res.json());
-    router.refresh();
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
@@ -92,42 +89,92 @@ export function DashboardClient({ initialData }: TableroProps) {
 
   const handleCycleTask = async (tareaId: number, current: keyof typeof ESTADO_META, isHabit: boolean) => {
     const next = nextTaskStatus(current);
-    const res = await fetch(`/api/tareas/${tareaId}/estado`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ estado: next }),
+    const prevData = data;
+
+    setData((curr) => {
+      const nextTareas = curr.hoy.tareas.map((t) =>
+        t.id === tareaId ? { ...t, estado: next } : t
+      );
+      const totalHoy = nextTareas.length;
+      const completadasHoy = nextTareas.filter((t) => t.estado === 'completada').length;
+      const puntos = nextTareas.reduce(
+        (acc, t) => acc + (t.estado === 'completada' ? 1 : t.estado === 'a_medias' ? 0.5 : 0),
+        0
+      );
+      const porcentajeHoy = totalHoy > 0 ? Math.round((puntos / totalHoy) * 100) : 0;
+      return {
+        ...curr,
+        hoy: { ...curr.hoy, tareas: nextTareas },
+        kpis: { ...curr.kpis, completadasHoy, totalHoy, porcentajeHoy },
+      };
     });
-    if (!res.ok) {
-      toast.error('No se pudo actualizar el estado.');
-      return;
-    }
+
     toast.success(
       isHabit
-        ? `Sincronizado Tareas ↔ Hábitos → ${ESTADO_META[next].label}`
+        ? `Sincronizado con Hábitos → ${ESTADO_META[next].label}`
         : `Estado actualizado → ${ESTADO_META[next].label}`
     );
-    await refreshData();
+
+    try {
+      const res = await fetch(`/api/tareas/${tareaId}/estado`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ estado: next }),
+      });
+      if (!res.ok) {
+        setData(prevData);
+        toast.error('No se pudo actualizar el estado.');
+      }
+    } catch {
+      setData(prevData);
+      toast.error('Error de conexión al actualizar el estado.');
+    }
   };
 
   const handleSetAnimo = async (animo: keyof typeof ANIMO_META) => {
-    const res = await fetch('/api/animo', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fecha: data.hoyFecha, animo }),
-    });
-    if (res.ok) {
-      toast.success(`Estado de ánimo: ${ANIMO_META[animo].label}`);
-      await refreshData();
+    const prevData = data;
+    setData((curr) => ({
+      ...curr,
+      hoy: { ...curr.hoy, animo: { animo, nota: curr.hoy.animo?.nota ?? null } },
+    }));
+    toast.success(`Estado de ánimo: ${ANIMO_META[animo].label}`);
+
+    try {
+      const res = await fetch('/api/animo', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fecha: data.hoyFecha, animo }),
+      });
+      if (!res.ok) {
+        setData(prevData);
+        toast.error('No se pudo guardar el estado de ánimo.');
+      }
+    } catch {
+      setData(prevData);
+      toast.error('Error de conexión.');
     }
   };
 
   const handleToggleFavorita = async () => {
     if (!data.citaDelDia) return;
-    const res = await fetch(`/api/citas/${data.citaDelDia.id}/favorita`, { method: 'POST' });
-    if (res.ok) {
-      const json = await res.json();
-      toast.success(json.esFavorita ? 'Cita guardada en favoritas' : 'Cita quitada de favoritas');
-      await refreshData();
+    const prevData = data;
+    const nextFav = !data.esCitaFavorita;
+    setData((curr) => ({
+      ...curr,
+      esCitaFavorita: nextFav,
+      favoritasCount: Math.max(0, curr.favoritasCount + (nextFav ? 1 : -1)),
+    }));
+    toast.success(nextFav ? 'Cita guardada en favoritas' : 'Cita quitada de favoritas');
+
+    try {
+      const res = await fetch(`/api/citas/${data.citaDelDia.id}/favorita`, { method: 'POST' });
+      if (!res.ok) {
+        setData(prevData);
+        toast.error('No se pudo actualizar favoritas.');
+      }
+    } catch {
+      setData(prevData);
+      toast.error('Error de conexión.');
     }
   };
 
@@ -211,7 +258,7 @@ export function DashboardClient({ initialData }: TableroProps) {
               Abrir semana <ArrowRight className="w-3.5 h-3.5" />
             </Link>
             <Link href="/planificacion/importar-pdf" className="sx-btn">
-              Importar PDF
+              Horarios (PDF / Foto)
             </Link>
             {cita && (
               <button

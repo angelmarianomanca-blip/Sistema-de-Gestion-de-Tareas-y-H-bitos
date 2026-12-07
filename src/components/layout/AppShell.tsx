@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -39,6 +39,7 @@ export function AppShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifs, setNotifs] = useState<NotificacionItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const lastFetchedRef = useRef(0);
 
   const loadNotifs = useCallback(async () => {
     try {
@@ -47,6 +48,7 @@ export function AppShell({
       const data = await res.json();
       setNotifs(data.notificaciones || []);
       setUnreadCount(data.noLeidasCount || 0);
+      lastFetchedRef.current = Date.now();
     } catch {
       // silencioso
     }
@@ -54,17 +56,31 @@ export function AppShell({
 
   useEffect(() => {
     loadNotifs();
-  }, [loadNotifs, pathname]);
+  }, [loadNotifs]);
+
+  const toggleNotifPopover = () => {
+    setNotifOpen((v) => {
+      const next = !v;
+      if (next && Date.now() - lastFetchedRef.current > 60_000) {
+        loadNotifs();
+      }
+      return next;
+    });
+  };
 
   const markRead = async (id: number) => {
-    await fetch(`/api/notificaciones/${id}/leer`, { method: 'PATCH' });
-    loadNotifs();
+    const target = notifs.find((n) => n.id === id);
+    if (!target || target.leida) return;
+    setNotifs((prev) => prev.map((n) => (n.id === id ? { ...n, leida: true } : n)));
+    setUnreadCount((c) => Math.max(0, c - 1));
+    fetch(`/api/notificaciones/${id}/leer`, { method: 'PATCH' }).catch(() => {});
   };
 
   const markAllRead = async () => {
-    await fetch('/api/notificaciones/leer-todas', { method: 'POST' });
+    setNotifs((prev) => prev.map((n) => ({ ...n, leida: true })));
+    setUnreadCount(0);
     toast.success('Alertas marcadas como leídas');
-    loadNotifs();
+    fetch('/api/notificaciones/leer-todas', { method: 'POST' }).catch(() => {});
   };
 
   const handleLogout = async () => {
@@ -142,7 +158,7 @@ export function AppShell({
           <div className="relative">
             <button
               type="button"
-              onClick={() => setNotifOpen((v) => !v)}
+              onClick={toggleNotifPopover}
               className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.11] text-white font-mono-tech text-[10px] uppercase tracking-[0.14em] transition"
             >
               <span className="hidden sm:inline">Próximas Alertas</span>

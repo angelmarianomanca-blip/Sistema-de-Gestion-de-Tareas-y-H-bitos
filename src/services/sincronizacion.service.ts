@@ -121,7 +121,7 @@ export async function sincronizarEstadoTareaHabito(
         }
       }
 
-      // Sincronizar hacia `tareas` si el cambio vino desde el módulo de Hábitos
+      // Si el usuario colocó manualmente ese hábito en su planificación ese día, sincronizar su estado (sin crear tareas fantasma)
       if (input.tareaId === undefined) {
         const [existingTask] = await tx
           .select()
@@ -146,34 +146,6 @@ export async function sincronizarEstadoTareaHabito(
             .where(eq(tareas.id, existingTask.id))
             .returning();
           tareaRow = updatedTask;
-        } else {
-          // Proyectar la tarea automáticamente si aún no existía para ese día
-          const descanso =
-            habito.intensidad === 'alta' || habito.duracionMinutos >= 90
-              ? 25
-              : habito.intensidad === 'media' || habito.duracionMinutos >= 45
-                ? 15
-                : 10;
-          const [createdTask] = await tx
-            .insert(tareas)
-            .values({
-              usuarioId: usuarioActual.id,
-              habitoId: habito.id,
-              titulo: habito.nombre,
-              descripcion: habito.descripcion || 'Proyectado automáticamente desde hábito.',
-              fecha,
-              horaInicio: habito.horaSugerida,
-              duracionMinutos: habito.duracionMinutos,
-              tipoEsfuerzo: habito.tipoEsfuerzo,
-              intensidad: habito.intensidad,
-              descansoRecomendadoMin: descanso,
-              sugerenciaDescanso: `Pausa recomendada de ${descanso} min tras ${habito.nombre}.`,
-              esRecurrente: true,
-              estado: input.estado,
-              activo: true,
-            })
-            .returning();
-          tareaRow = createdTask;
         }
       }
     }

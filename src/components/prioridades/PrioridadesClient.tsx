@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { ArrowDown, ArrowUp, CalendarPlus, Check, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -40,7 +39,6 @@ export function PrioridadesClient({
 }: {
   initialPrioridades: PrioridadItem[];
 }) {
-  const router = useRouter();
   const [items, setItems] = useState(initialPrioridades);
   const [filtroNivel, setFiltroNivel] = useState<'todas' | 'alta' | 'media' | 'baja'>('todas');
   const [formOpen, setFormOpen] = useState(false);
@@ -56,13 +54,11 @@ export function PrioridadesClient({
   const [nivel, setNivel] = useState<'alta' | 'media' | 'baja'>('alta');
   const [fechaObjetivo, setFechaObjetivo] = useState('');
 
-  const reload = async () => {
-    const res = await fetch('/api/prioridades');
-    if (res.ok) {
-      const json = await res.json();
-      setItems(json.data || []);
-    }
-    router.refresh();
+  const sortPrioridades = (list: PrioridadItem[]) => {
+    const rank = { alta: 0, media: 1, baja: 2 } as const;
+    return [...list].sort(
+      (a, b) => a.orden - b.orden || rank[a.nivel] - rank[b.nivel] || b.id - a.id
+    );
   };
 
   const openCreate = () => {
@@ -102,14 +98,21 @@ export function PrioridadesClient({
           fechaObjetivo: fechaObjetivo || null,
         }),
       });
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        toast.error(err?.error?.message || 'Error al guardar prioridad');
+        toast.error(json?.error?.message || 'Error al guardar prioridad');
         return;
       }
-      toast.success(editing ? 'Prioridad actualizada' : 'Prioridad agregada');
+      if (editing) {
+        setItems((prev) =>
+          sortPrioridades(prev.map((x) => (x.id === editing.id ? { ...x, ...json } : x)))
+        );
+        toast.success('Prioridad actualizada');
+      } else {
+        setItems((prev) => sortPrioridades([json as PrioridadItem, ...prev]));
+        toast.success('Prioridad agregada');
+      }
       setFormOpen(false);
-      await reload();
     } finally {
       setSaving(false);
     }
@@ -122,71 +125,99 @@ export function PrioridadesClient({
         : p.estado === 'en_progreso'
           ? 'completada'
           : 'pendiente';
-    const res = await fetch(`/api/prioridades/${p.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ estado: next }),
-    });
-    if (res.ok) {
-      toast.success(`${p.titulo} → ${ESTADO_PRIO[next].label}`);
-      await reload();
+    const prevItems = items;
+    setItems((curr) => curr.map((x) => (x.id === p.id ? { ...x, estado: next } : x)));
+    toast.success(`${p.titulo} → ${ESTADO_PRIO[next].label}`);
+
+    try {
+      const res = await fetch(`/api/prioridades/${p.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ estado: next }),
+      });
+      if (!res.ok) {
+        setItems(prevItems);
+        toast.error('No se pudo actualizar la prioridad.');
+      }
+    } catch {
+      setItems(prevItems);
+      toast.error('Error de conexión.');
     }
   };
 
   const moveOrder = async (p: PrioridadItem, delta: number) => {
     const nextOrden = Math.max(0, p.orden + delta);
-    await fetch(`/api/prioridades/${p.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orden: nextOrden }),
-    });
-    await reload();
+    const prevItems = items;
+    setItems((curr) =>
+      sortPrioridades(curr.map((x) => (x.id === p.id ? { ...x, orden: nextOrden } : x)))
+    );
+    try {
+      const res = await fetch(`/api/prioridades/${p.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orden: nextOrden }),
+      });
+      if (!res.ok) setItems(prevItems);
+    } catch {
+      setItems(prevItems);
+    }
   };
 
   const handleDelete = async () => {
     if (!deleting) return;
-    setSaving(true);
+    const target = deleting;
+    const prevItems = items;
+    setDeleting(null);
+    setItems((curr) => curr.filter((x) => x.id !== target.id));
+
     try {
-      const res = await fetch(`/api/prioridades/${deleting.id}`, { method: 'DELETE' });
-      if (res.ok) {
-        toast.success('Prioridad eliminada');
-        setDeleting(null);
-        await reload();
+      const res = await fetch(`/api/prioridades/${target.id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        setItems(prevItems);
+        toast.error('No se pudo eliminar la prioridad.');
+        return;
       }
-    } finally {
-      setSaving(false);
+      toast.success('Prioridad eliminada');
+    } catch {
+      setItems(prevItems);
+      toast.error('Error de conexión.');
     }
   };
 
   const handleScheduleToWeek = async () => {
     if (!scheduling) return;
+    const target = scheduling;
     setSaving(true);
     try {
-      const res = await fetch('/api/tareas', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          titulo: scheduling.titulo,
-          descripcion: scheduling.descripcion || 'Agendada desde Lista de Prioridades.',
-          fecha: scheduleDate,
-          horaInicio: scheduleHora,
-          duracionMinutos: 45,
-          tipoEsfuerzo: 'mental',
-          intensidad: scheduling.nivel === 'alta' ? 'alta' : scheduling.nivel === 'media' ? 'media' : 'baja',
+      const [taskRes] = await Promise.all([
+        fetch('/api/tareas', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            titulo: target.titulo,
+            descripcion: target.descripcion || 'Agendada desde Lista de Prioridades.',
+            fecha: scheduleDate,
+            horaInicio: scheduleHora,
+            duracionMinutos: 45,
+            tipoEsfuerzo: 'mental',
+            intensidad: target.nivel === 'alta' ? 'alta' : target.nivel === 'media' ? 'media' : 'baja',
+          }),
         }),
-      });
-      if (!res.ok) {
+        fetch(`/api/prioridades/${target.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ estado: 'en_progreso' }),
+        }),
+      ]);
+      if (!taskRes.ok) {
         toast.error('No se pudo agendar en la semana.');
         return;
       }
-      await fetch(`/api/prioridades/${scheduling.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ estado: 'en_progreso' }),
-      });
-      toast.success(`«${scheduling.titulo}» agendada para el ${formatDateAR(scheduleDate)}`);
+      setItems((curr) =>
+        curr.map((x) => (x.id === target.id ? { ...x, estado: 'en_progreso' } : x))
+      );
+      toast.success(`«${target.titulo}» agendada para el ${formatDateAR(scheduleDate)}`);
       setScheduling(null);
-      await reload();
     } finally {
       setSaving(false);
     }

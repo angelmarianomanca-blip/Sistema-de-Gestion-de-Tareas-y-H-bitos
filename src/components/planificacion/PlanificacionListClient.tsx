@@ -53,15 +53,6 @@ export function PlanificacionListClient({
   const [observaciones, setObservaciones] = useState('');
   const [estado, setEstado] = useState<'aceptada' | 'borrador'>('aceptada');
 
-  const reload = async () => {
-    const res = await fetch('/api/planificaciones');
-    if (res.ok) {
-      const json = await res.json();
-      setGrupos(json.agrupadoPorMes || []);
-    }
-    router.refresh();
-  };
-
   const handleCreate = async () => {
     setSaving(true);
     try {
@@ -99,42 +90,61 @@ export function PlanificacionListClient({
 
   const handleSaveEdit = async () => {
     if (!editing) return;
-    setSaving(true);
+    const target = editing;
+    const prevGrupos = grupos;
+    setEditing(null);
+    setGrupos((curr) =>
+      curr.map((g) => ({
+        ...g,
+        semanas: g.semanas.map((s) =>
+          s.id === target.id ? { ...s, observaciones, estado } : s
+        ),
+      }))
+    );
+    toast.success('Planificación actualizada');
+
     try {
-      const res = await fetch(`/api/planificaciones/${editing.id}`, {
+      const res = await fetch(`/api/planificaciones/${target.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ observaciones, estado }),
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        toast.error(err?.error?.message || 'Error al actualizar');
-        return;
+        setGrupos(prevGrupos);
+        toast.error('Error al actualizar planificación');
       }
-      toast.success('Planificación actualizada');
-      setEditing(null);
-      await reload();
-    } finally {
-      setSaving(false);
+    } catch {
+      setGrupos(prevGrupos);
+      toast.error('Error de conexión');
     }
   };
 
   const handleDelete = async () => {
     if (!deleting) return;
-    setSaving(true);
+    const target = deleting;
+    const prevGrupos = grupos;
+    setDeleting(null);
+    setGrupos((curr) =>
+      curr
+        .map((g) => ({
+          ...g,
+          semanas: g.semanas.filter((s) => s.id !== target.id),
+        }))
+        .filter((g) => g.semanas.length > 0)
+    );
+    toast.success('Planificación eliminada');
+
     try {
-      const res = await fetch(`/api/planificaciones/${deleting.id}`, {
+      const res = await fetch(`/api/planificaciones/${target.id}`, {
         method: 'DELETE',
       });
       if (!res.ok) {
+        setGrupos(prevGrupos);
         toast.error('No se pudo eliminar');
-        return;
       }
-      toast.success('Planificación eliminada');
-      setDeleting(null);
-      await reload();
-    } finally {
-      setSaving(false);
+    } catch {
+      setGrupos(prevGrupos);
+      toast.error('Error de conexión');
     }
   };
 
@@ -143,14 +153,14 @@ export function PlanificacionListClient({
       <PageHeader
         eyebrow="PLANIFICACIÓN"
         title="Historial Semanal"
-        description="Armá tus semanas manualmente con tareas y hábitos, o importando tu cronograma laboral en PDF."
+        description="Armá tus semanas manualmente eligiendo prioridades, tareas y hábitos, o importando tu cronograma laboral en PDF o foto."
         actions={
           <>
             <button type="button" onClick={() => setCreateOpen(true)} className="sx-btn">
               <Plus className="w-3.5 h-3.5" /> Nueva semana manual
             </button>
             <Link href="/planificacion/importar-pdf" className="sx-btn-solid">
-              <FileUp className="w-3.5 h-3.5" /> Importar PDF
+              <FileUp className="w-3.5 h-3.5" /> Importar PDF / Foto
             </Link>
           </>
         }
@@ -159,7 +169,7 @@ export function PlanificacionListClient({
       {grupos.length === 0 ? (
         <EmptyState
           title="Todavía no tenés semanas planificadas"
-          description="Creá una planificación manual para organizar tus 7 días o subí tu horario laboral en PDF."
+          description="Creá una planificación manual para organizar tus 7 días o subí tu horario laboral en PDF o foto."
           action={
             <button type="button" onClick={() => setCreateOpen(true)} className="sx-btn-solid">
               + Crear primera semana

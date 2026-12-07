@@ -4,6 +4,7 @@ import path from 'node:path';
 export default defineConfig({
   test: {
     environment: 'node',
+    pool: 'threads',
     globals: true,
     include: ['tests/**/*.test.ts'],
   },

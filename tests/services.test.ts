@@ -24,7 +24,9 @@ import {
 import {
   aceptarPlanificacion,
   crearPlanificacion,
+  obtenerPlanificacionPorId,
 } from '@/services/planificaciones.service';
+import { detectarMimeArchivoHorario } from '@/services/gemini-pdf.service';
 import {
   actualizarTarea,
   calcularDescansoRecomendado,
@@ -78,12 +80,12 @@ describe('SIGTH — Suite de Verificación de Servicios y Reglas de Negocio', ()
     }
   });
 
-  // (a) Sincronización bidireccional Tareas <-> Hábitos sin duplicados (RF-HA4, Regla 1)
-  it('(a) sincroniza bidireccionalmente Tareas <-> Hábitos sin duplicar registros', async () => {
+  // (a) Separación de módulos (Tareas vs Hábitos) + sincronización manual sin duplicados
+  it('(a) separa módulos Tareas/Hábitos al crear y sincroniza si el usuario coloca el hábito manualmente en su semana', async () => {
     const hoy = getTodayArgentina();
     const habito = await crearHabito(adminUser, {
       nombre: 'Hacer gimnasia test sync',
-      descripcion: 'Test sincronización',
+      descripcion: 'Test separación y sincronización manual',
       duracionObjetivoDias: 30,
       fechaInicio: hoy,
       frecuenciaTipo: 'diaria',
@@ -95,21 +97,42 @@ describe('SIGTH — Suite de Verificación de Servicios y Reglas de Negocio', ()
       mantenerEnTareas: true,
     });
 
-    // 1. Marcar desde Hábitos -> debe actualizar la tarea proyectada del mismo día
+    // 1. Crear hábito NO proyecta automáticamente tareas en el módulo Tareas
+    expect(habito.tareasProyectadas).toBe(0);
+    const autoTasks = await db
+      .select()
+      .from(tareas)
+      .where(and(eq(tareas.habitoId, habito.id), eq(tareas.fecha, hoy)));
+    expect(autoTasks).toHaveLength(0);
+
+    // 2. El usuario coloca manualmente el hábito en un día al armar su semana
+    const { tarea: tareaManualHabito } = await crearTarea(adminUser, {
+      titulo: habito.nombre,
+      fecha: hoy,
+      horaInicio: '18:00',
+      duracionMinutos: 60,
+      tipoEsfuerzo: 'fisico',
+      intensidad: 'alta',
+      habitoId: habito.id,
+    });
+
+    // El listado de tareas independientes (/tareas) NO mezcla el hábito
+    const soloIndep = await listarTareas(adminUser, { soloIndependientes: true, pageSize: 100 });
+    expect(soloIndep.data.every((t) => t.habitoId === null)).toBe(true);
+
+    // 3. Marcar desde Hábitos -> actualiza la tarea colocada manualmente en ese día
     await registrarDiaHabito(adminUser, habito.id, {
       fecha: hoy,
       estado: 'completada',
     });
-
     const [tareaSync1] = await db
       .select()
       .from(tareas)
-      .where(and(eq(tareas.habitoId, habito.id), eq(tareas.fecha, hoy)))
+      .where(eq(tareas.id, tareaManualHabito.id))
       .limit(1);
-    expect(tareaSync1).toBeDefined();
     expect(tareaSync1.estado).toBe('completada');
 
-    // 2. Marcar desde Tareas como 'a_medias' -> debe actualizar `registros_habitos` sin duplicar
+    // 4. Marcar desde la planificación como 'a_medias' -> actualiza registros_habitos sin duplicar
     await cambiarEstadoTarea(adminUser, tareaSync1.id, { estado: 'a_medias' });
 
     const regs = await db
@@ -121,7 +144,7 @@ describe('SIGTH — Suite de Verificación de Servicios y Reglas de Negocio', ()
     expect(regs).toHaveLength(1);
     expect(regs[0].estado).toBe('a_medias');
 
-    // 3. Verificar en listado mensual de hábitos
+    // 5. Verificar en listado mensual de hábitos
     const [y, m] = hoy.split('-').map(Number);
     const mensual = await listarHabitosConMes(adminUser, y, m);
     const found = mensual.habitos.find((h) => h.id === habito.id);
@@ -287,5 +310,72 @@ describe('SIGTH — Suite de Verificación de Servicios y Reglas de Negocio', ()
       status: 422,
       code: 'OPERACION_SOBRE_SI_MISMO',
     });
+  });
+
+  // (h) Tareas independientes con duración en días (sin recurrencia rígida)
+  it('(h) crea tareas independientes para N días consecutivos según duracionDias sin marcarlas como recurrentes', async () => {
+    const res = await crearTarea(standardUser, {
+      titulo: 'Curso intensivo 3 días',
+      fecha: '2027-03-10',
+      horaInicio: '14:00',
+      duracionMinutos: 60,
+      tipoEsfuerzo: 'mental',
+      intensidad: 'media',
+      duracionDias: 3,
+    });
+
+    expect(res.ocurrenciasCreadas).toBe(3);
+    expect(res.tarea.esRecurrente).toBe(false);
+
+    const listado = await listarTareas(standardUser, {
+      q: 'Curso intensivo 3 días',
+      soloIndependientes: true,
+    });
+    expect(listado.data).toHaveLength(3);
+    const fechas = listado.data.map((t) => t.fecha).sort();
+    expect(fechas).toEqual(['2027-03-10', '2027-03-11', '2027-03-12']);
+    expect(listado.data.every((t) => t.esRecurrente === false && t.habitoId === null)).toBe(true);
+  });
+
+  // (i) Validación de archivos de horario laboral: acepta PDF + Fotos (JPG, PNG, WEBP, HEIC)
+  it('(i) valida magic bytes de PDF y fotos (JPEG, PNG, WEBP, HEIC) y rechaza archivos inválidos', () => {
+    expect(detectarMimeArchivoHorario(Buffer.from('%PDF-1.7\n...'))).toBe('application/pdf');
+    expect(detectarMimeArchivoHorario(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]))).toBe('image/jpeg');
+    expect(
+      detectarMimeArchivoHorario(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    ).toBe('image/png');
+    expect(detectarMimeArchivoHorario(Buffer.from('RIFF\x00\x00\x00\x00WEBP'))).toBe('image/webp');
+    expect(detectarMimeArchivoHorario(Buffer.from('\x00\x00\x00\x18ftypheic'))).toBe('image/heic');
+    expect(detectarMimeArchivoHorario(Buffer.from('texto invalido no es pdf ni imagen'))).toBeNull();
+  });
+
+  // (j) Advertencias de solapamiento incluyen ID único estable para "Ignorar advertencia"
+  it('(j) genera IDs únicos en advertencias de solapamiento para poder ignorarlas individualmente', async () => {
+    const plan = await crearPlanificacion(standardUser, {
+      semanaInicio: '2027-04-05',
+      estado: 'aceptada',
+      bloques: [
+        {
+          fecha: '2027-04-05',
+          horaInicio: '10:00',
+          horaFin: '14:00',
+          descripcion: 'Turno oficina',
+          origenIa: false,
+        },
+      ],
+    });
+    await crearTarea(standardUser, {
+      titulo: 'Trámite superpuesto',
+      fecha: '2027-04-05',
+      horaInicio: '11:00',
+      duracionMinutos: 60,
+      tipoEsfuerzo: 'ligero',
+      intensidad: 'baja',
+      planificacionId: plan.id,
+    });
+
+    const detalle = await obtenerPlanificacionPorId(standardUser, plan.id);
+    expect(detalle.solapamientos.length).toBeGreaterThanOrEqual(1);
+    expect(detalle.solapamientos[0].id).toContain('2027-04-05:laboral:');
   });
 });

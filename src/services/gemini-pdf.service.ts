@@ -8,7 +8,61 @@ import { addDaysIso, getMondayOfWeek, getTodayArgentina } from '@/lib/format';
 import type { SessionUser } from '@/lib/session';
 import { obtenerPlanificacionPorId } from './planificaciones.service';
 
-const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+export type SupportedHorarioMime =
+  | 'application/pdf'
+  | 'image/jpeg'
+  | 'image/png'
+  | 'image/webp'
+  | 'image/heic'
+  | 'image/heif';
+
+/**
+ * Detecta y valida magic bytes reales para PDF o fotos (JPG, PNG, WEBP, HEIC/HEIF).
+ */
+export function detectarMimeArchivoHorario(
+  buf: Buffer,
+  declaredMime?: string | null,
+  filename?: string | null
+): SupportedHorarioMime | null {
+  if (!buf || buf.length < 4) return null;
+
+  // PDF: %PDF-
+  if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return 'application/pdf';
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  // HEIC / HEIF: ....ftyp
+  if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    if (brand.startsWith('hei') || brand.startsWith('mif') || brand.startsWith('msf')) {
+      return declaredMime === 'image/heif' ? 'image/heif' : 'image/heic';
+    }
+  }
+
+  // Fallback por extensión/mime solo para variantes image/* válidas
+  const ext = (filename || '').toLowerCase();
+  if (declaredMime === 'image/jpeg' || ext.endsWith('.jpg') || ext.endsWith('.jpeg')) {
+    return buf[0] === 0xff ? 'image/jpeg' : null;
+  }
+  return null;
+}
 
 function normalizeTime(raw: string): string {
   const m = raw.trim().match(/^(\d{1,2})[:.h](\d{2})/);
@@ -37,14 +91,15 @@ const geminiRawSchema = z.object({
 
 /**
  * Implementa RF-PL1, RF-PL2, Regla 3 y Regla 9:
- * Valida magic bytes `%PDF-`, invoca Google Gemini con JSON Schema estructurado en servidor
- * (con fallback automático de modelos) y crea/actualiza un `borrador` sin pisar semanas `aceptada`.
+ * Acepta tanto PDF como fotos (JPG, PNG, WEBP, HEIC/HEIF) de horarios laborales,
+ * invoca Google Gemini con JSON Schema estructurado y carga los bloques en la semana.
  */
 export async function importarPdfLaboralConGemini(
   usuarioActual: SessionUser,
   params: {
     archivoBuffer: Buffer;
     archivoNombre: string;
+    mimeTypeOpcional?: string | null;
     semanaInicioOpcional?: string | null;
     nombreBuscarOpcional?: string | null;
     permitirActualizarAceptada?: boolean;
@@ -53,23 +108,29 @@ export async function importarPdfLaboralConGemini(
   const {
     archivoBuffer,
     archivoNombre,
+    mimeTypeOpcional,
     semanaInicioOpcional,
     nombreBuscarOpcional,
     permitirActualizarAceptada = false,
   } = params;
 
   if (!archivoBuffer || archivoBuffer.length === 0) {
-    throw new ApiError(400, 'PDF_INVALIDO', 'Debés adjuntar un archivo PDF.');
+    throw new ApiError(400, 'PDF_INVALIDO', 'Debés adjuntar un archivo PDF o una foto del horario.');
   }
-  if (archivoBuffer.length > MAX_PDF_BYTES) {
-    throw new ApiError(400, 'PDF_INVALIDO', 'El archivo PDF supera el límite máximo de 10 MB.');
+  if (archivoBuffer.length > MAX_FILE_BYTES) {
+    throw new ApiError(400, 'PDF_INVALIDO', 'El archivo supera el límite máximo de 10 MB.');
   }
-  const magic = archivoBuffer.subarray(0, 5).toString('ascii');
-  if (magic !== '%PDF-') {
+
+  const detectedMime = detectarMimeArchivoHorario(
+    archivoBuffer,
+    mimeTypeOpcional,
+    archivoNombre
+  );
+  if (!detectedMime) {
     throw new ApiError(
       400,
       'PDF_INVALIDO',
-      'El archivo adjunto no es un documento PDF válido (cabecera %PDF- ausente).'
+      'Formato no soportado. Subí un archivo PDF o una foto en formato JPG, PNG, WEBP o HEIC.'
     );
   }
 
@@ -78,7 +139,7 @@ export async function importarPdfLaboralConGemini(
     throw new ApiError(
       503,
       'SERVICIO_IA_NO_DISPONIBLE',
-      'GEMINI_API_KEY no está configurada en el servidor. Podés crear o editar tu borrador semanal manualmente sin bloquearte.'
+      'GEMINI_API_KEY no está configurada en el servidor. Podés cargar tus horarios manualmente sin bloquearte.'
     );
   }
 
@@ -95,7 +156,9 @@ export async function importarPdfLaboralConGemini(
   const aliasList = Array.from(
     new Set(
       [
-        ...(nombreBuscarOpcional ? nombreBuscarOpcional.split(',').map((s) => s.trim()).filter(Boolean) : []),
+        ...(nombreBuscarOpcional
+          ? nombreBuscarOpcional.split(',').map((s) => s.trim()).filter(Boolean)
+          : []),
         usuarioActual.nombre,
         ...usuarioActual.aliasPdf,
       ].filter(Boolean)
@@ -106,12 +169,13 @@ export async function importarPdfLaboralConGemini(
     : getMondayOfWeek(getTodayArgentina());
 
   const ai = new GoogleGenAI({ apiKey });
+  const tipoDoc = detectedMime === 'application/pdf' ? 'archivo PDF' : 'imagen / foto';
   const prompt = [
-    `Analizá este archivo PDF de horarios laborales.`,
+    `Analizá esta ${tipoDoc} de horarios laborales.`,
     `Buscá exclusivamente los días y horarios correspondientes a la persona con cualquiera de estos nombres o alias (sin distinguir mayúsculas, tildes ni orden Apellido/Nombre): ${aliasList.join(' | ')}.`,
-    `Semana de referencia (lunes): ${semanaRef}. Si el PDF indica fechas exactas de esa semana, usalas en formato AAAA-MM-DD; si solo indica días de la semana (Lunes..Domingo), calculá la fecha exacta a partir del lunes ${semanaRef}.`,
+    `Semana de referencia (lunes): ${semanaRef}. Si el cronograma indica fechas exactas de esa semana, usalas en formato AAAA-MM-DD; si solo indica días de la semana (Lunes..Domingo), calculá la fecha exacta a partir del lunes ${semanaRef}.`,
     `Devolvé únicamente los días en los que la persona trabaja (omití francos/libres), con horaInicio y horaFin en formato 24h HH:mm (ej. 08:00, 14:30), descripcion (puesto/turno/sector) y confianza (0 a 1).`,
-    `Si no encontrás el nombre exacto, explicá en advertencias qué nombres similares aparecen en el PDF.`,
+    `Si no encontrás el nombre exacto, explicá en advertencias qué nombres similares aparecen.`,
   ].join('\n');
 
   let parsedAi: z.infer<typeof geminiRawSchema> | null = null;
@@ -128,7 +192,7 @@ export async function importarPdfLaboralConGemini(
               { text: prompt },
               {
                 inlineData: {
-                  mimeType: 'application/pdf',
+                  mimeType: detectedMime,
                   data: archivoBuffer.toString('base64'),
                 },
               },
@@ -169,7 +233,10 @@ export async function importarPdfLaboralConGemini(
       break;
     } catch (err) {
       lastError = err;
-      console.warn(`[SIGTH GEMINI] Falló modelo ${modelName}:`, err instanceof Error ? err.message : err);
+      console.warn(
+        `[SIGTH GEMINI] Falló modelo ${modelName}:`,
+        err instanceof Error ? err.message : err
+      );
     }
   }
 
@@ -178,7 +245,7 @@ export async function importarPdfLaboralConGemini(
     throw new ApiError(
       503,
       'SERVICIO_IA_NO_DISPONIBLE',
-      'No se pudo procesar el PDF con Google Gemini en este momento. Podés crear o editar tu planificación semanal manualmente.'
+      'No se pudo procesar el archivo con Google Gemini en este momento. Podés cargar tus horarios manualmente.'
     );
   }
 
@@ -199,7 +266,6 @@ export async function importarPdfLaboralConGemini(
   const semanaFin = addDaysIso(semanaInicio, 6);
   const [anio, mes] = semanaInicio.split('-').map(Number);
 
-  // Regla 3: Jamás pisar una planificación `aceptada`
   const [existing] = await db
     .select()
     .from(planificacionesSemanales)
@@ -229,7 +295,7 @@ export async function importarPdfLaboralConGemini(
           origenPdfNombre: archivoNombre,
           observaciones:
             parsedAi.advertencias.join(' ') ||
-            `Borrador generado desde ${archivoNombre} (${parsedAi.nombreReconocido ?? aliasList[0]}).`,
+            `Horarios cargados desde ${archivoNombre} (${parsedAi.nombreReconocido ?? aliasList[0]}).`,
           updatedAt: new Date().toISOString(),
         })
         .where(eq(planificacionesSemanales.id, id));
