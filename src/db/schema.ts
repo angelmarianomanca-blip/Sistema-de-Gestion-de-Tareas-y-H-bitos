@@ -389,6 +389,31 @@ export const prioridades = sqliteTable(
   ]
 );
 
+// 13. REFLEXIONES DIARIAS (Módulo independiente, sin relación con tareas/hábitos/prioridades)
+export const reflexiones = sqliteTable(
+  'reflexiones',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    usuarioId: integer('usuario_id')
+      .notNull()
+      .references(() => usuarios.id, { onDelete: 'cascade' }),
+    fecha: text('fecha').notNull(), // AAAA-MM-DD (una fecha puede tener múltiples reflexiones)
+    hora: text('hora').notNull().default(''), // HH:mm
+    titulo: text('titulo').notNull(),
+    contenido: text('contenido').notNull(),
+    activo: integer('activo', { mode: 'boolean' }).notNull().default(true),
+    createdAt: text('created_at')
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+  },
+  (table) => [
+    index('idx_reflexiones_usuario_fecha').on(table.usuarioId, table.fecha),
+  ]
+);
+
 // RELACIONES DRIZZLE
 export const usuariosRelations = relations(usuarios, ({ many }) => ({
   planificaciones: many(planificacionesSemanales),

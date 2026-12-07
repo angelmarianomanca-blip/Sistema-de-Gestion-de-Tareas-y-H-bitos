@@ -183,6 +183,18 @@ export async function runMigrations() {
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );`,
     `CREATE INDEX IF NOT EXISTS idx_prioridades_usuario_estado ON prioridades(usuario_id, estado);`,
+    `CREATE TABLE IF NOT EXISTS reflexiones (
+      id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+      usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+      fecha TEXT NOT NULL,
+      hora TEXT NOT NULL DEFAULT '',
+      titulo TEXT NOT NULL,
+      contenido TEXT NOT NULL,
+      activo INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );`,
+    `CREATE INDEX IF NOT EXISTS idx_reflexiones_usuario_fecha ON reflexiones(usuario_id, fecha);`,
   ];
 
   for (const sqlStmt of statements) {

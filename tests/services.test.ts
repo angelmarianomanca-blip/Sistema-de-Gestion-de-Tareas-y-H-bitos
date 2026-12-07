@@ -28,6 +28,13 @@ import {
 } from '@/services/planificaciones.service';
 import { detectarMimeArchivoHorario } from '@/services/gemini-pdf.service';
 import {
+  actualizarReflexion,
+  crearReflexion,
+  eliminarReflexion,
+  listarReflexiones,
+} from '@/services/reflexiones.service';
+import { generarPdfReflexiones } from '@/services/exportacion-pdf.service';
+import {
   actualizarTarea,
   calcularDescansoRecomendado,
   cambiarEstadoTarea,
@@ -377,5 +384,55 @@ describe('SIGTH — Suite de Verificación de Servicios y Reglas de Negocio', ()
     const detalle = await obtenerPlanificacionPorId(standardUser, plan.id);
     expect(detalle.solapamientos.length).toBeGreaterThanOrEqual(1);
     expect(detalle.solapamientos[0].id).toContain('2027-04-05:laboral:');
+  });
+
+  // (k) Módulo independiente Reflexiones: múltiples por fecha, edición, baja y PDF grabado
+  it('(k) gestiona múltiples reflexiones por fecha de forma independiente y genera PDF grabado rápido', async () => {
+    const r1 = await crearReflexion(standardUser, {
+      fecha: '2026-12-07',
+      hora: '09:15',
+      titulo: 'Paz al comenzar la mañana',
+      contenido: 'Arranqué la jornada agradecido y con foco claro en lo importante.',
+    });
+    const r2 = await crearReflexion(standardUser, {
+      fecha: '2026-12-07',
+      hora: '21:40',
+      titulo: 'Cierre y aprendizaje del día',
+      contenido: 'Aprendí a frenar antes de responder y priorizar a mi familia.',
+    });
+    const r3 = await crearReflexion(standardUser, {
+      fecha: '2026-12-06',
+      hora: '19:00',
+      titulo: 'Reflexión del domingo',
+      contenido: 'Descansar también es parte del progreso.',
+    });
+
+    // Listado ordenado: 2026-12-07 primero (09:15 luego 21:40), luego 2026-12-06
+    const todas = await listarReflexiones(standardUser);
+    expect(todas).toHaveLength(3);
+    expect(todas.map((x) => x.id)).toEqual([r1.id, r2.id, r3.id]);
+
+    // Actualizar reflexión
+    const editada = await actualizarReflexion(standardUser, r1.id, {
+      titulo: 'Paz y gratitud al amanecer',
+    });
+    expect(editada.titulo).toBe('Paz y gratitud al amanecer');
+
+    // Exportar PDF completo y PDF de un solo día (y verificar cabecera %PDF- y velocidad)
+    const t0 = Date.now();
+    const pdfTodo = await generarPdfReflexiones(standardUser);
+    const pdfDia = await generarPdfReflexiones(standardUser, '2026-12-07');
+    const elapsedMs = Date.now() - t0;
+
+    expect(Buffer.from(pdfTodo.buffer).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(Buffer.from(pdfDia.buffer).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(pdfTodo.buffer.length).toBeGreaterThan(1000);
+    expect(pdfDia.filename).toBe('reflexiones-2026-12-07.pdf');
+    expect(elapsedMs).toBeLessThan(2000);
+
+    // Verificar baja lógica
+    await eliminarReflexion(standardUser, r3.id);
+    const restantes = await listarReflexiones(standardUser);
+    expect(restantes).toHaveLength(2);
   });
 });

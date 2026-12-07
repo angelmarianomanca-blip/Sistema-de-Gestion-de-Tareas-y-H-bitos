@@ -96,6 +96,7 @@ export function AppShell({
     { href: '/prioridades', label: 'Prioridades', match: (r: string) => r.startsWith('/prioridades') },
     { href: '/tareas', label: 'Tareas', match: (r: string) => r.startsWith('/tareas') },
     { href: '/habitos', label: 'Hábitos', match: (r: string) => r.startsWith('/habitos') },
+    { href: '/reflexiones', label: 'Reflexiones', match: (r: string) => r.startsWith('/reflexiones') },
     { href: '/calendario', label: 'Calendario', match: (r: string) => r.startsWith('/calendario') },
     ...(user.rol === 'admin'
       ? [{ href: '/usuarios', label: 'Usuarios', match: (r: string) => r.startsWith('/usuarios') }]

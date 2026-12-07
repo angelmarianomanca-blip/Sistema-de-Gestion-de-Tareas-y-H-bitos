@@ -155,3 +155,21 @@ export const updatePrioridadSchema = z
     activo: z.boolean().optional(),
   })
   .strict();
+
+// Reflexiones diarias (módulo independiente)
+export const createReflexionSchema = z.object({
+  fecha: dateIsoSchema,
+  hora: timeHmSchema.optional().or(z.literal('')),
+  titulo: z.string().trim().min(2, 'El título de la reflexión es obligatorio.').max(180),
+  contenido: z.string().trim().min(2, 'Escribí el contenido de tu reflexión.').max(10000),
+});
+
+export const updateReflexionSchema = z
+  .object({
+    fecha: dateIsoSchema.optional(),
+    hora: timeHmSchema.optional().or(z.literal('')),
+    titulo: z.string().trim().min(2).max(180).optional(),
+    contenido: z.string().trim().min(2).max(10000).optional(),
+    activo: z.boolean().optional(),
+  })
+  .strict();

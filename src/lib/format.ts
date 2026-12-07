@@ -128,3 +128,22 @@ export function formatDayLabelAR(isoDate: string): string {
   const [, m, d] = isoDate.split('-');
   return `${DIAS_SEMANA_LARGOS[dow]} ${d}/${m}`;
 }
+
+export function formatFullDateAR(isoDate: string): string {
+  const dow = getDayOfWeekIso(isoDate);
+  const [y, m, d] = isoDate.split('-');
+  const mesNombre = MESES_ES[Number(m) - 1] ?? m;
+  return `${DIAS_SEMANA_LARGOS[dow]} ${Number(d)} de ${mesNombre} de ${y}`;
+}
+
+export function getNowTimeArgentina(baseDate: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('es-AR', {
+    timeZone: AR_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(baseDate);
+  const hour = parts.find((p) => p.type === 'hour')?.value ?? '09';
+  const minute = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  return `${hour}:${minute}`;
+}
