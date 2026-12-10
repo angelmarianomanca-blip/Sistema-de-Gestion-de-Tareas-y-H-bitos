@@ -228,41 +228,63 @@ export function AppShell({
         </div>
       </header>
 
-      {/* Menú móvil desplegable */}
-      {mobileMenuOpen && (
-        <div className="md:hidden sx-glass border-b border-white/[0.08] px-4 py-3 space-y-1 z-30 animate-reveal">
-          {navItems.map((item) => {
-            const active = item.match(pathname);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileMenuOpen(false)}
-                className={`block px-3 py-2 rounded-xl font-mono-tech text-xs uppercase tracking-wider ${
-                  active ? 'bg-white text-black font-semibold' : 'text-neutral-300 hover:bg-white/5'
-                }`}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full text-left px-3 py-2 rounded-xl font-mono-tech text-xs uppercase tracking-wider text-rose-400"
-          >
-            Cerrar sesión
-          </button>
-        </div>
-      )}
-
       {/* Contenido principal */}
       <main className="flex-1 px-4 sm:px-8 py-6 sm:py-10 pb-24 md:pb-14">
         {children}
       </main>
 
-      {/* Bottom Bar Móvil PWA (4 accesos directos al pulgar) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#050608]/92 backdrop-blur-xl border-t border-white/[0.08] flex items-center justify-around px-2 z-40">
+      {/* Menú móvil desplegable desde la barra inferior */}
+      {mobileMenuOpen && (
+        <>
+          <div
+            onClick={() => setMobileMenuOpen(false)}
+            className="md:hidden fixed inset-0 bg-black/50 backdrop-blur-[2px] z-40"
+          />
+          <div className="md:hidden fixed bottom-16 left-3 right-3 sx-glass border border-white/[0.12] rounded-2xl shadow-2xl px-3 py-3 space-y-1 z-50 max-h-[70vh] overflow-y-auto animate-reveal">
+            <div className="px-3 py-1.5 flex items-center justify-between border-b border-white/[0.08] mb-1">
+              <span className="font-mono-tech text-[10px] uppercase tracking-[0.16em] text-neutral-400">
+                Menú · {user.nombre}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-1 text-neutral-400 hover:text-white"
+                aria-label="Cerrar menú"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {navItems.map((item) => {
+              const active = item.match(pathname);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`block px-3 py-2.5 rounded-xl font-mono-tech text-xs uppercase tracking-wider transition ${
+                    active ? 'bg-white text-black font-semibold' : 'text-neutral-200 hover:bg-white/[0.08]'
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                handleLogout();
+              }}
+              className="w-full text-left px-3 py-2.5 rounded-xl font-mono-tech text-xs uppercase tracking-wider text-rose-400 hover:bg-rose-500/10 flex items-center gap-2 transition"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Cerrar sesión
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* Bottom Bar Móvil PWA (accesos directos + Menú desplegable a la derecha) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#050608]/92 backdrop-blur-xl border-t border-white/[0.08] flex items-center justify-around px-2 z-50">
         {bottomItems.map((item) => {
           const active = item.match(pathname);
           const Icon = item.icon;
@@ -270,6 +292,7 @@ export function AppShell({
             <Link
               key={item.href}
               href={item.href}
+              onClick={() => setMobileMenuOpen(false)}
               className={`flex flex-col items-center justify-center flex-1 py-1.5 rounded-xl font-mono-tech text-[9px] uppercase tracking-wider transition ${
                 active ? 'text-white' : 'text-neutral-500'
               }`}
@@ -279,6 +302,18 @@ export function AppShell({
             </Link>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen((v) => !v)}
+          aria-label="Abrir menú"
+          aria-expanded={mobileMenuOpen}
+          className={`flex flex-col items-center justify-center flex-1 py-1.5 rounded-xl font-mono-tech text-[9px] uppercase tracking-wider transition ${
+            mobileMenuOpen ? 'text-white' : 'text-neutral-500'
+          }`}
+        >
+          {mobileMenuOpen ? <X className="w-4 h-4 mb-1" /> : <Menu className="w-4 h-4 mb-1" />}
+          <span>Menú</span>
+        </button>
       </nav>
     </div>
   );
